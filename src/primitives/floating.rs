@@ -12,8 +12,8 @@ use crate::{
     },
 };
 use floating_ui_leptos::{
-    Flip, FlipOptions, MiddlewareVec, Offset, OffsetOptions, Placement, Shift, ShiftOptions,
-    Strategy, UseFloatingOptions,
+    ApplyState, DetectOverflowOptions, Flip, FlipOptions, MiddlewareVec, Offset, OffsetOptions,
+    Padding, Placement, Shift, ShiftOptions, Size, SizeOptions, Strategy, UseFloatingOptions,
 };
 use leptos::{
     context::Provider,
@@ -123,6 +123,28 @@ pub fn floating_options(
     floating_options_unless_sheet(placement, side_offset, Signal::stored(false))
 }
 
+const VIEWPORT_PADDING: f64 = 8.0;
+
+fn apply_available_size(
+    ApplyState {
+        state,
+        available_width,
+        available_height,
+    }: ApplyState<Element, web_sys::Window>,
+) {
+    if let Some(el) = state.elements.floating.dyn_ref::<HtmlElement>() {
+        let style = el.style();
+        let _ = style.set_property(
+            "--nc-available-height",
+            &format!("{}px", available_height.max(0.0)),
+        );
+        let _ = style.set_property(
+            "--nc-available-width",
+            &format!("{}px", available_width.max(0.0)),
+        );
+    }
+}
+
 /// [`floating_options`] for a layer that may be a phone sheet: while `sheet` is true nothing
 /// positions the layer, so the auto-update (its scroll, resize and layout observers) is not
 /// attached. `use_floating` watches the option, so it detaches and re-attaches as `sheet` flips —
@@ -134,10 +156,22 @@ pub fn floating_options_unless_sheet(
     sheet: Signal<bool>,
 ) -> UseFloatingOptions {
     let middleware = Signal::derive(move || {
+        let overflow = DetectOverflowOptions::default().padding(Padding::All(VIEWPORT_PADDING));
         let middleware: MiddlewareVec = vec![
             Box::new(Offset::new(OffsetOptions::Value(side_offset.get().0))),
-            Box::new(Flip::new(FlipOptions::default())),
-            Box::new(Shift::new(ShiftOptions::default())),
+            Box::new(Flip::new(
+                FlipOptions::default().detect_overflow(overflow.clone()),
+            )),
+            Box::new(Shift::new(
+                ShiftOptions::default()
+                    .detect_overflow(overflow.clone())
+                    .cross_axis(true),
+            )),
+            Box::new(Size::new(
+                SizeOptions::new()
+                    .detect_overflow(overflow)
+                    .apply(&apply_available_size),
+            )),
         ];
         Some(SendWrapper::new(middleware))
     });

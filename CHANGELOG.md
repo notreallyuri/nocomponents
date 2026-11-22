@@ -9,6 +9,25 @@ touched; `cargo nocli components status` and a diff are how you deal with those.
 installed before the lock existed reads `not in lock`: the tool cannot tell whether it was edited,
 so diff it too and `components add <name> --force` to record it.
 
+## 0.6.7
+
+Floating menus, selects, popovers and comboboxes now stay inside the viewport even when their
+content is taller than the space above or below the trigger. Bump the dependency **and** run
+`cargo nocli components update --apply` so the styled content classes pick up `overflow-y-auto`
+and `max-h-[var(--nc-available-height,calc(100dvh-1rem))]`.
+
+### Fixed
+
+- `floating_options_unless_sheet` (`src/primitives/floating.rs`) now gives `Flip`, `Shift`, and a
+  new `Size` middleware an 8 px viewport collision padding, enables `Shift` `cross_axis(true)` so
+  tall layers slide vertically into the viewport rather than hanging off an edge, and writes
+  `--nc-available-height` / `--nc-available-width` onto the floating element.
+- `DropdownMenuContent`, `DropdownMenuSubContent`, `ContextMenuContent`, `SelectContent`,
+  `PopoverContent`, `ComboboxContent`, `MenubarContent`, and `MenubarSubContent` now use
+  `overflow-y-auto` and `max-h-[var(--nc-available-height,calc(100dvh-1rem))]` instead of
+  `overflow-hidden`, so menus taller than the viewport scroll inside themselves instead of clipping
+  off-screen (phone sheets keep their own height rules).
+
 ## 0.6.6
 
 Extracts the renderer-agnostic math, data structures and headless state machines into a new

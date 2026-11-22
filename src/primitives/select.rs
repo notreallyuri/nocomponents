@@ -3,7 +3,7 @@ use crate::{
         field::{field_control_for_trigger, field_disabled},
         floating::{
             ArrowOpen, FloatingContext, FloatingPortal, FloatingRoot, FloatingTrigger, TriggerAria,
-            TriggerRender, shell_class, track_sheet,
+            TriggerRender, floating_options_unless_sheet, shell_class, track_sheet,
         },
         roving_focus::use_roving_focus,
         sheet_drag::{SheetFrame, use_sheet_grab},
@@ -16,18 +16,14 @@ use crate::{
             SHEET_ROLE_STYLE, SheetScrim, close_when_presentation_changes, presentation_attr,
             use_sheet_presentation,
         },
-        types::Orientation,
+        types::{Orientation, SideOffset},
     },
 };
-use floating_ui_leptos::{
-    Flip, FlipOptions, MiddlewareVec, Offset, OffsetOptions, Placement, Shift, ShiftOptions,
-    Strategy, UseFloatingOptions, UseFloatingReturn, use_floating,
-};
+use floating_ui_leptos::{Placement, UseFloatingReturn, use_floating};
 use leptos::{
     context::Provider, either::Either, ev, mount::mount_to, prelude::*, wasm_bindgen::JsCast,
 };
 use leptos_node_ref::AnyNodeRef;
-use send_wrapper::SendWrapper;
 use std::{collections::HashMap, time::Duration};
 use web_sys::HtmlElement;
 
@@ -286,12 +282,6 @@ pub fn SelectContentRoot(
         close,
     );
 
-    let middleware: MiddlewareVec = vec![
-        Box::new(Offset::new(OffsetOptions::Value(0.0))),
-        Box::new(Flip::new(FlipOptions::default())),
-        Box::new(Shift::new(ShiftOptions::default())),
-    ];
-
     let UseFloatingReturn {
         floating_styles,
         is_positioned,
@@ -300,11 +290,11 @@ pub fn SelectContentRoot(
     } = use_floating(
         ctx.trigger_ref,
         floating_ref,
-        UseFloatingOptions::default()
-            .placement(Placement::BottomStart)
-            .strategy(Strategy::Fixed)
-            .while_elements_mounted_auto_update_with_enabled(Signal::derive(move || !sheet.get()))
-            .middleware(SendWrapper::new(middleware)),
+        floating_options_unless_sheet(
+            Signal::stored(Placement::BottomStart),
+            Signal::stored(SideOffset(0.0)),
+            sheet,
+        ),
     );
 
     close_when_presentation_changes(sheet, close);
@@ -380,22 +370,25 @@ pub fn SelectContentRoot(
         <SheetScrim sheet=sheet open=ctx.is_open.into() close=close />
         <div
             node_ref=floating_ref
-            style=move || {
-                if sheet.get() {
-                    return String::new();
-                }
-                let width = ctx
-                    .trigger_ref
-                    .get()
-                    .map(|el| el.get_bounding_client_rect().width())
-                    .unwrap_or(0.0);
-                let mut base_style = if !is_positioned.get() {
-                    format!("{} visibility: hidden;", floating_styles.get())
-                } else {
-                    floating_styles.get().to_string()
-                };
-                base_style.push_str(&format!(" width: {}px;", width));
-                base_style
+            style:position=move || (!sheet.get()).then(|| floating_styles.get().style_position())
+            style:top=move || (!sheet.get()).then(|| floating_styles.get().style_top())
+            style:left=move || (!sheet.get()).then(|| floating_styles.get().style_left())
+            style:transform=move || {
+                if sheet.get() { None } else { floating_styles.get().style_transform() }
+            }
+            style:will-change=move || {
+                if sheet.get() { None } else { floating_styles.get().style_will_change() }
+            }
+            style:visibility=move || (!sheet.get() && !is_positioned.get()).then_some("hidden")
+            style:width=move || {
+                (!sheet.get()).then(|| {
+                    let width = ctx
+                        .trigger_ref
+                        .get()
+                        .map(|el| el.get_bounding_client_rect().width())
+                        .unwrap_or(0.0);
+                    format!("{width}px")
+                })
             }
             class=move || shell_class(sheet.get(), "fixed z-50 pointer-events-none")
         >

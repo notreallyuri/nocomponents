@@ -200,18 +200,19 @@ pub fn ComboboxContentRoot(
     view! {
         <div
             node_ref=floating_ref
-            style=move || {
+            style:position=move || floating_styles.get().style_position()
+            style:top=move || floating_styles.get().style_top()
+            style:left=move || floating_styles.get().style_left()
+            style:transform=move || floating_styles.get().style_transform()
+            style:will-change=move || floating_styles.get().style_will_change()
+            style:visibility=move || (!is_positioned.get()).then_some("hidden")
+            style:min-width=move || {
                 let width = ctx
                     .trigger_ref
                     .get()
                     .map(|trigger| trigger.get_bounding_client_rect().width())
                     .unwrap_or(0.0);
-                let position = if is_positioned.get() {
-                    floating_styles.get().to_string()
-                } else {
-                    format!("{} visibility: hidden;", floating_styles.get())
-                };
-                format!("{position} min-width: {width}px;")
+                format!("{width}px")
             }
             class="fixed z-50 pointer-events-none"
         >

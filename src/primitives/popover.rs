@@ -188,15 +188,16 @@ pub fn PopoverContentRoot(
         // The positioned shell, hidden until floating-ui has measured it.
         <div
             node_ref=floating_ref
-            style=move || {
-                if sheet.get() {
-                    String::new()
-                } else if !is_positioned.get() {
-                    format!("{} visibility: hidden;", floating_styles.get())
-                } else {
-                    floating_styles.get().to_string()
-                }
+            style:position=move || (!sheet.get()).then(|| floating_styles.get().style_position())
+            style:top=move || (!sheet.get()).then(|| floating_styles.get().style_top())
+            style:left=move || (!sheet.get()).then(|| floating_styles.get().style_left())
+            style:transform=move || {
+                if sheet.get() { None } else { floating_styles.get().style_transform() }
             }
+            style:will-change=move || {
+                if sheet.get() { None } else { floating_styles.get().style_will_change() }
+            }
+            style:visibility=move || (!sheet.get() && !is_positioned.get()).then_some("hidden")
             class=move || shell_class(sheet.get(), "fixed z-50 w-max pointer-events-none")
         >
             <div

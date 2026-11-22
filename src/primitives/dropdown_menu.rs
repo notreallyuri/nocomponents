@@ -383,15 +383,16 @@ pub fn DropdownMenuContentRoot(
         <SheetScrim sheet=sheet open=ctx.is_open.into() close=close />
         <div
             node_ref=floating_ref
-            style=move || {
-                if sheet.get() {
-                    String::new()
-                } else if !is_positioned.get() {
-                    format!("{} visibility: hidden;", floating_styles.get())
-                } else {
-                    floating_styles.get().to_string()
-                }
+            style:position=move || (!sheet.get()).then(|| floating_styles.get().style_position())
+            style:top=move || (!sheet.get()).then(|| floating_styles.get().style_top())
+            style:left=move || (!sheet.get()).then(|| floating_styles.get().style_left())
+            style:transform=move || {
+                if sheet.get() { None } else { floating_styles.get().style_transform() }
             }
+            style:will-change=move || {
+                if sheet.get() { None } else { floating_styles.get().style_will_change() }
+            }
+            style:visibility=move || (!sheet.get() && !is_positioned.get()).then_some("hidden")
             class=move || shell_class(sheet.get(), "fixed z-50 w-max pointer-events-none")
         >
             {if as_sheet {
@@ -911,13 +912,12 @@ pub fn DropdownMenuSubContentRoot(
     view! {
         <div
             node_ref=floating_ref
-            style=move || {
-                if !is_positioned.get() {
-                    format!("{} visibility: hidden;", floating_styles.get())
-                } else {
-                    floating_styles.get().to_string()
-                }
-            }
+            style:position=move || floating_styles.get().style_position()
+            style:top=move || floating_styles.get().style_top()
+            style:left=move || floating_styles.get().style_left()
+            style:transform=move || floating_styles.get().style_transform()
+            style:will-change=move || floating_styles.get().style_will_change()
+            style:visibility=move || (!is_positioned.get()).then_some("hidden")
             class="fixed z-50 w-max pointer-events-none"
             on:pointerenter=move |e| {
                 if is_mouse(&e) {
