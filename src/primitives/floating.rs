@@ -51,18 +51,24 @@ pub fn FloatingPortal(
     children: ChildrenFn,
 ) -> impl IntoView {
     let children = StoredValue::new(children);
-    let fullscreen = RwSignal::new_local(document().fullscreen_element());
+    let fullscreen = RwSignal::new(None::<SendWrapper<Element>>);
 
-    let listener = window_event_listener(ev::fullscreenchange, move |_| {
-        let current = document().fullscreen_element();
-        if fullscreen.with_untracked(|held| held != &current) {
+    let sync_fullscreen = move || {
+        let current = document().fullscreen_element().map(SendWrapper::new);
+        if fullscreen.with_untracked(|held| held.as_deref() != current.as_deref()) {
             fullscreen.set(current);
         }
-    });
+    };
+
+    if crate::utils::is_browser() {
+        Effect::new(move |_| sync_fullscreen());
+    }
+
+    let listener = window_event_listener(ev::fullscreenchange, move |_| sync_fullscreen());
     on_cleanup(move || listener.remove());
 
     let mount = move || {
-        let fullscreen = fullscreen.get();
+        let fullscreen = fullscreen.with(|held| held.as_deref().cloned());
         let container = container.and_then(|container| container.get());
         match (container, fullscreen) {
             (Some(container), Some(fullscreen)) if !fullscreen.contains(Some(&container)) => {

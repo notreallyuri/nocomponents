@@ -12,6 +12,10 @@ use web_sys::{Element, MouseEvent};
 /// owner lives. The handler is `FnMut` so it may call `prevent_default` and
 /// `stop_immediate_propagation` on the event it is given.
 pub fn listen_click(node_ref: AnyNodeRef, handler: impl FnMut(MouseEvent) + 'static) {
+    if !crate::utils::is_browser() {
+        return;
+    }
+
     let held = StoredValue::new_local(None::<(Element, Closure<dyn FnMut(MouseEvent)>)>);
     let handler = StoredValue::new_local(Some(handler));
 

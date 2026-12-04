@@ -17,6 +17,7 @@ use leptos::{
     context::Provider, either::Either, ev, portal::Portal, prelude::*, wasm_bindgen::JsCast,
 };
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use std::time::Duration;
 use web_sys::HtmlElement;
 
@@ -87,7 +88,7 @@ pub fn DialogRoot(
     };
 
     // What had focus before the dialog took it, so it can be handed back on close.
-    let previously_focused = StoredValue::new_local(None::<HtmlElement>);
+    let previously_focused = StoredValue::new(None::<SendWrapper<HtmlElement>>);
 
     // The pending unmount, cancelled both when the layer reopens inside the delay and when the
     // root is disposed: a submenu is torn down together with the menu that contains it, and a
@@ -110,7 +111,8 @@ pub fn DialogRoot(
             previously_focused.set_value(
                 document()
                     .active_element()
-                    .and_then(|el| el.dyn_into::<HtmlElement>().ok()),
+                    .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+                    .map(SendWrapper::new),
             );
             cancel_unmount();
             context.is_mounted.set(true);

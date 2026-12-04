@@ -34,7 +34,14 @@ struct Nocli {
 #[derive(Subcommand)]
 enum Command {
     /// Write the config, install the stylesheet, and add the dependency.
-    Init,
+    Init {
+        /// Configure for a cargo-leptos (SSR) project instead of Trunk.
+        #[arg(long)]
+        cargo_leptos: bool,
+        /// Configure for Trunk even when Cargo.toml has cargo-leptos metadata.
+        #[arg(long, conflicts_with = "cargo_leptos")]
+        trunk: bool,
+    },
     /// Work with the styled layer.
     Components {
         #[command(subcommand)]
@@ -109,7 +116,19 @@ async fn run(cli: Nocli) -> Result<()> {
     let source = Source::new(cli.from)?;
 
     match cli.command {
-        Command::Init => init::run(&source).await,
+        Command::Init {
+            cargo_leptos,
+            trunk,
+        } => {
+            let mode = if cargo_leptos {
+                init::InitMode::CargoLeptos
+            } else if trunk {
+                init::InitMode::Trunk
+            } else {
+                init::InitMode::Auto
+            };
+            init::run(&source, mode).await
+        }
         Command::Components { command } => match command {
             Components::Add { names, .. } if names.is_empty() => {
                 anyhow::bail!(

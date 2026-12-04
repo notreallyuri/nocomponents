@@ -15,6 +15,7 @@ use leptos::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use std::time::Duration;
 use web_sys::{Element, HtmlElement};
 
@@ -68,11 +69,12 @@ pub fn on_form_reset_in(
     form: Signal<String>,
     handler: impl Fn() + Send + Sync + 'static,
 ) {
-    let listener = StoredValue::new_local(None::<(Element, Closure<dyn FnMut()>)>);
+    let listener = StoredValue::new(None::<SendWrapper<(Element, Closure<dyn FnMut()>)>>);
     let handler = std::sync::Arc::new(handler);
 
     let detach = move || {
-        if let Some(Some((form, closure))) = listener.try_update_value(|held| held.take()) {
+        if let Some(Some(held)) = listener.try_update_value(|held| held.take()) {
+            let (form, closure) = held.take();
             let _ =
                 form.remove_event_listener_with_callback("reset", closure.as_ref().unchecked_ref());
         }
@@ -89,7 +91,7 @@ pub fn on_form_reset_in(
             document().get_element_by_id(&id)
         };
 
-        let held = listener.with_value(|held| held.as_ref().map(|(form, _)| form.clone()));
+        let held = listener.with_value(|held| held.as_ref().map(|held| held.0.clone()));
         if held == target {
             return;
         }
@@ -104,7 +106,7 @@ pub fn on_form_reset_in(
             set_timeout(move || handler(), Duration::ZERO);
         });
         let _ = target.add_event_listener_with_callback("reset", closure.as_ref().unchecked_ref());
-        listener.set_value(Some((target, closure)));
+        listener.set_value(Some(SendWrapper::new((target, closure))));
     });
 
     on_cleanup(detach);

@@ -13,6 +13,7 @@
 
 use leptos::{ev, prelude::*, wasm_bindgen::JsCast};
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use web_sys::Element;
 
 pub use nocomponents_core::drag::{DragEnd, DragPoint, edge_ramp};
@@ -42,7 +43,7 @@ pub struct Drag {
     on_start: Option<Callback<DragPoint>>,
     on_end: Option<Callback<DragEnd>>,
 
-    gesture: StoredValue<Gesture, LocalStorage>,
+    gesture: StoredValue<Option<SendWrapper<Gesture>>>,
 }
 
 /// Tracks a pointer gesture, calling `on_move` for every move until it is released.
@@ -57,7 +58,7 @@ pub fn use_drag(on_move: impl Fn(DragPoint) + Send + Sync + 'static) -> Drag {
         on_move: Callback::new(on_move),
         on_start: None,
         on_end: None,
-        gesture: StoredValue::new_local(Gesture::default()),
+        gesture: StoredValue::new(None),
     };
 
     // The handles live in the gesture, which every copy of this shares, so cleaning up through
@@ -98,14 +99,16 @@ impl Drag {
                 .map(|element| element.get_bounding_client_rect()),
             None => self
                 .gesture
-                .with_value(|gesture| gesture.pressed.clone())
+                .with_value(|gesture| gesture.as_ref().and_then(|g| g.pressed.clone()))
                 .map(|element| element.get_bounding_client_rect()),
         }
     }
 
     fn point(&self, event: &ev::PointerEvent) -> DragPoint {
         let (client_x, client_y) = (event.client_x() as f64, event.client_y() as f64);
-        let (origin_x, origin_y) = self.gesture.with_value(|gesture| gesture.origin);
+        let (origin_x, origin_y) = self
+            .gesture
+            .with_value(|gesture| gesture.as_ref().map(|g| g.origin).unwrap_or((0.0, 0.0)));
 
         let (fraction_x, fraction_y) = match self.reference_rect() {
             Some(rect) if rect.width() > 0.0 && rect.height() > 0.0 => (
@@ -139,7 +142,8 @@ impl Drag {
             .current_target()
             .and_then(|target| target.dyn_into::<Element>().ok());
 
-        self.gesture.update_value(|gesture| {
+        self.gesture.update_value(|slot| {
+            let gesture = slot.get_or_insert_with(|| SendWrapper::new(Gesture::default()));
             gesture.origin = (client_x, client_y);
             gesture.sample = (client_x, client_y, now());
             gesture.velocity = (0.0, 0.0);
@@ -159,15 +163,21 @@ impl Drag {
             window_event_listener(ev::pointercancel, move |event| drag.finish(&event)),
         ];
 
-        self.gesture
-            .update_value(|gesture| gesture.listeners = listeners);
+        self.gesture.update_value(|slot| {
+            if let Some(gesture) = slot.as_mut() {
+                gesture.listeners = listeners;
+            }
+        });
     }
 
     fn moved(&self, event: &ev::PointerEvent) {
         let client_x = event.client_x() as f64;
         let client_y = event.client_y() as f64;
 
-        self.gesture.update_value(|gesture| {
+        self.gesture.update_value(|slot| {
+            let Some(gesture) = slot.as_mut() else {
+                return;
+            };
             let (previous_x, previous_y, previous_time) = gesture.sample;
             let time = now();
             let elapsed = time - previous_time;
@@ -189,9 +199,13 @@ impl Drag {
 
     fn finish(&self, event: &ev::PointerEvent) {
         let point = self.point(event);
-        let (velocity_x, velocity_y, idle) = self.gesture.with_value(|gesture| {
-            let (velocity_x, velocity_y) = gesture.velocity;
-            (velocity_x, velocity_y, now() - gesture.sample.2)
+        let (velocity_x, velocity_y, idle) = self.gesture.with_value(|slot| {
+            slot.as_ref()
+                .map(|gesture| {
+                    let (velocity_x, velocity_y) = gesture.velocity;
+                    (velocity_x, velocity_y, now() - gesture.sample.2)
+                })
+                .unwrap_or((0.0, 0.0, 0.0))
         });
 
         // Torn down before the callback: a caller that closes something in `on_end` must not be
@@ -211,11 +225,13 @@ impl Drag {
     /// Ends the gesture without running `on_end`. Called on release and on unmount; call it
     /// yourself to abandon a gesture partway.
     pub fn stop(&self) {
-        self.gesture.update_value(|gesture| {
-            for listener in gesture.listeners.drain(..) {
-                listener.remove();
+        self.gesture.update_value(|slot| {
+            if let Some(gesture) = slot.as_mut() {
+                for listener in gesture.listeners.drain(..) {
+                    listener.remove();
+                }
+                gesture.pressed = None;
             }
-            gesture.pressed = None;
         });
 
         if self.active.get_untracked() {

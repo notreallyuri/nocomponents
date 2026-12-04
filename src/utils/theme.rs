@@ -171,6 +171,75 @@ fn is_length(value: &str) -> bool {
         && number != "."
 }
 
+/// Light, dark, or whatever the system says, parsed from an HTTP `Cookie` header on the server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemeCookies {
+    pub theme: Theme,
+    pub color: String,
+    pub accent: String,
+    pub radius: String,
+}
+
+impl ThemeCookies {
+    /// Reads theme preferences out of an HTTP `Cookie` header, validating every field with the
+    /// same rules as [`ThemeProvider`] so untrusted cookie values cannot reach attributes or
+    /// styles.
+    pub fn from_cookie_header(header: &str) -> Self {
+        let theme = cookie_value(header, THEME_KEY)
+            .and_then(|v| v.parse::<Theme>().ok())
+            .unwrap_or_default();
+        let color = cookie_value(header, COLOR_KEY)
+            .filter(|v| is_theme_name(v))
+            .unwrap_or_default();
+        let accent = cookie_value(header, ACCENT_KEY)
+            .filter(|v| is_theme_name(v))
+            .unwrap_or_default();
+        let radius = cookie_value(header, RADIUS_KEY)
+            .filter(|v| is_length(v))
+            .unwrap_or_default();
+
+        Self {
+            theme,
+            color,
+            accent,
+            radius,
+        }
+    }
+}
+
+fn cookie_value(header: &str, key: &str) -> Option<String> {
+    header.split(';').find_map(|pair| {
+        let (name, value) = pair.trim().split_once('=')?;
+        if name.trim() == key {
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            Some(value.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn stored_cookie(key: &str) -> Option<String> {
+    let doc = document().dyn_into::<web_sys::HtmlDocument>().ok()?;
+    let cookie = doc.cookie().ok()?;
+    cookie_value(&cookie, key)
+}
+
+fn store_cookie(key: &str, value: &str) {
+    if let Ok(doc) = document().dyn_into::<web_sys::HtmlDocument>() {
+        let entry = if value.is_empty() {
+            format!("{key}=; path=/; max-age=0; SameSite=Lax")
+        } else {
+            format!("{key}={value}; path=/; max-age=31536000; SameSite=Lax")
+        };
+        let _ = doc.set_cookie(&entry);
+    }
+}
+
 fn stored(key: &str) -> Option<String> {
     window()
         .local_storage()
@@ -193,8 +262,72 @@ fn prefers_dark() -> bool {
         .is_some_and(|query| query.matches())
 }
 
+/// Inline JavaScript that applies the stored theme from `localStorage` and `prefers-color-scheme`
+/// onto `<html>` before first paint, preventing a flash of the wrong theme under SSR.
+///
+/// Invalid values for `default_color`, `default_accent`, or `default_radius` are ignored and fall
+/// back to empty strings so untrusted inputs cannot escape the script literal.
+pub fn theme_init_script(
+    default_theme: Theme,
+    default_color: &str,
+    default_accent: &str,
+    default_radius: &str,
+) -> String {
+    let theme = default_theme.as_str();
+    let color = if is_theme_name(default_color) {
+        default_color
+    } else {
+        ""
+    };
+    let accent = if is_theme_name(default_accent) {
+        default_accent
+    } else {
+        ""
+    };
+    let radius = if is_length(default_radius) {
+        default_radius
+    } else {
+        ""
+    };
+
+    format!(
+        "(function(){{try{{var d=document.documentElement,l=localStorage,g=function(k,f){{var v=l.getItem(k);return v===null?f:v}};var t=g(\"{THEME_KEY}\",\"{theme}\"),c=g(\"{COLOR_KEY}\",\"{color}\"),a=g(\"{ACCENT_KEY}\",\"{accent}\"),r=g(\"{RADIUS_KEY}\",\"{radius}\");var dark=t===\"dark\"||(t!==\"light\"&&window.matchMedia(\"(prefers-color-scheme: dark)\").matches);d.classList.toggle(\"dark\",dark);if(/^[a-z0-9-]+$/.test(c))d.setAttribute(\"data-theme\",c);else if(!c)d.removeAttribute(\"data-theme\");if(/^[a-z0-9-]+$/.test(a))d.setAttribute(\"data-accent\",a);else if(!a)d.removeAttribute(\"data-accent\");if(/^\\d+(\\.\\d+)?(rem|px|em)$/.test(r))d.style.setProperty(\"--radius\",r);}}catch(_){{}}}})();"
+    )
+}
+
+/// Renders an inline `<script>` for `<head>` that applies the saved theme before first paint,
+/// avoiding a flash of the default theme while WASM hydrates.
+#[component]
+pub fn ThemeScript(
+    #[prop(optional)] default_theme: Theme,
+    #[prop(optional, into)] default_color: String,
+    #[prop(optional, into)] default_accent: String,
+    #[prop(optional, into)] default_radius: String,
+    #[prop(optional, into)] nonce: Signal<String>,
+) -> impl IntoView {
+    let script = theme_init_script(
+        default_theme,
+        &default_color,
+        &default_accent,
+        &default_radius,
+    );
+
+    view! {
+        <script
+            nonce=move || {
+                let n = nonce.get();
+                (!n.is_empty()).then_some(n)
+            }
+            inner_html=script
+        />
+    }
+}
+
 #[component]
 pub fn ThemeProvider(
+    /// The mode to open with, for a first visit with nothing stored (or read from a cookie on SSR).
+    #[prop(optional)]
+    default_theme: Theme,
     /// The palette to open with, for a first visit with nothing stored. Empty is the base one.
     #[prop(optional, into)]
     default_color: String,
@@ -204,58 +337,62 @@ pub fn ThemeProvider(
     /// And a corner radius, as a CSS length. Empty leaves the palette's own alone.
     #[prop(optional, into)]
     default_radius: String,
+    /// Also persist preferences in `document.cookie` (`ui-theme`, `ui-color-theme`, `ui-accent`,
+    /// `ui-radius`) and read `document.cookie` on client init so SSR cookie reads match hydration.
+    #[prop(optional)]
+    cookie: bool,
     children: Children,
 ) -> impl IntoView {
+    let can_read_storage = crate::utils::can_read_browser_during_render();
+    let read_cookie_now = cookie && crate::utils::is_browser();
+    let initial_value = |key: &str| -> Option<String> {
+        if read_cookie_now {
+            stored_cookie(key).or_else(|| can_read_storage.then(|| stored(key)).flatten())
+        } else if can_read_storage {
+            stored(key)
+        } else {
+            None
+        }
+    };
+
     let current = RwSignal::new(
-        stored(THEME_KEY)
+        initial_value(THEME_KEY)
             .and_then(|theme| theme.parse::<Theme>().ok())
-            .unwrap_or_default(),
+            .unwrap_or(default_theme),
     );
 
     // A name out of storage is checked the same way one out of `set_color` is: it was a plain
     // identifier when it was written, but nothing guarantees it still is when it is read.
     let color = RwSignal::new(
-        stored(COLOR_KEY)
+        initial_value(COLOR_KEY)
             .filter(|color| is_theme_name(color))
             .unwrap_or(default_color)
             .to_string(),
     );
 
     let accent = RwSignal::new(
-        stored(ACCENT_KEY)
+        initial_value(ACCENT_KEY)
             .filter(|accent| is_theme_name(accent))
             .unwrap_or(default_accent)
             .to_string(),
     );
 
     let radius = RwSignal::new(
-        stored(RADIUS_KEY)
+        initial_value(RADIUS_KEY)
             .filter(|radius| is_length(radius))
             .unwrap_or(default_radius)
             .to_string(),
     );
 
     // Resolved here rather than at each place that wants to know: `System` is a question for the
-    // browser, and asking it in a signal keeps the answer in one place.
-    let system_dark = RwSignal::new(prefers_dark());
+    // browser, and asking it in a signal keeps the answer in one place. Under SSR/hydration this
+    // starts false and syncs in the effect below.
+    let system_dark = RwSignal::new(if can_read_storage {
+        prefers_dark()
+    } else {
+        false
+    });
 
-    // And kept up to date, because the system's answer changes under a running page — a laptop
-    // that goes dark at sunset, or a switch flipped in another window. `utils::use_media_query`
-    // re-reads on `resize`, which is exactly the event this never fires.
-    if let Some(query) = window()
-        .match_media("(prefers-color-scheme: dark)")
-        .ok()
-        .flatten()
-    {
-        let on_change = Closure::<dyn FnMut()>::new(move || system_dark.set(prefers_dark()));
-        let _ =
-            query.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
-        // Handed to JS and not taken back. `on_cleanup` wants a `Send + Sync` closure, which a
-        // `Closure` is not, and dropping this one while the listener still holds it is a call
-        // into freed memory — so the listener lives as long as the page, which is how long a
-        // provider wrapping the whole app lives anyway.
-        on_change.forget();
-    }
     let resolved = Signal::derive(move || match current.get() {
         Theme::System if system_dark.get() => Theme::Dark,
         Theme::System => Theme::Light,
@@ -270,7 +407,58 @@ pub fn ThemeProvider(
         resolved,
     });
 
+    let initialized = StoredValue::new(false);
+
     Effect::new(move |_| {
+        if !initialized.get_value() {
+            initialized.set_value(true);
+            let now_dark = prefers_dark();
+            if system_dark.get_untracked() != now_dark {
+                system_dark.set(now_dark);
+            }
+
+            // Kept up to date, because the system's answer changes under a running page — a
+            // laptop that goes dark at sunset, or a switch flipped in another window.
+            if let Some(query) = window()
+                .match_media("(prefers-color-scheme: dark)")
+                .ok()
+                .flatten()
+            {
+                let on_change =
+                    Closure::<dyn FnMut()>::new(move || system_dark.set(prefers_dark()));
+                let _ = query
+                    .add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+                // Handed to JS and not taken back. `on_cleanup` wants a `Send + Sync` closure,
+                // which a `Closure` is not, and dropping this one while the listener still holds
+                // it is a call into freed memory — so the listener lives as long as the page,
+                // which is how long a provider wrapping the whole app lives anyway.
+                on_change.forget();
+            }
+
+            if !can_read_storage && !cookie {
+                if let Some(theme) = stored(THEME_KEY).and_then(|t| t.parse::<Theme>().ok())
+                    && current.get_untracked() != theme
+                {
+                    current.set(theme);
+                }
+                if let Some(stored_color) = stored(COLOR_KEY).filter(|c| is_theme_name(c))
+                    && color.with_untracked(|c| c != &stored_color)
+                {
+                    color.set(stored_color);
+                }
+                if let Some(stored_accent) = stored(ACCENT_KEY).filter(|a| is_theme_name(a))
+                    && accent.with_untracked(|a| a != &stored_accent)
+                {
+                    accent.set(stored_accent);
+                }
+                if let Some(stored_radius) = stored(RADIUS_KEY).filter(|r| is_length(r))
+                    && radius.with_untracked(|r| r != &stored_radius)
+                {
+                    radius.set(stored_radius);
+                }
+            }
+        }
+
         let Some(html) = document().document_element() else {
             return;
         };
@@ -292,6 +480,9 @@ pub fn ThemeProvider(
             }
 
             store(COLOR_KEY, color);
+            if cookie {
+                store_cookie(COLOR_KEY, color);
+            }
         });
 
         accent.with(|accent| {
@@ -302,6 +493,9 @@ pub fn ThemeProvider(
             }
 
             store(ACCENT_KEY, accent);
+            if cookie {
+                store_cookie(ACCENT_KEY, accent);
+            }
         });
 
         radius.with(|radius| {
@@ -316,9 +510,16 @@ pub fn ThemeProvider(
             }
 
             store(RADIUS_KEY, radius);
+            if cookie {
+                store_cookie(RADIUS_KEY, radius);
+            }
         });
 
-        store(THEME_KEY, current.get().as_str());
+        let theme = current.get().as_str();
+        store(THEME_KEY, theme);
+        if cookie {
+            store_cookie(THEME_KEY, theme);
+        }
     });
 
     view! { {children()} }
@@ -351,5 +552,25 @@ mod tests {
         assert!(!is_length("1..5rem"), "two points is not a number");
         assert!(!is_length("calc(1rem + 2px)"), "deliberately not a grammar");
         assert!(!is_length("1rem; color: red"), "nor an escape hatch");
+    }
+
+    #[test]
+    fn parses_valid_theme_cookies_and_ignores_invalid_values() {
+        let cookies = ThemeCookies::from_cookie_header(
+            "other=1; ui-theme=dark; ui-color-theme=ctp-mocha; ui-accent=bad\"; ui-radius=0.5rem",
+        );
+        assert_eq!(cookies.theme, Theme::Dark);
+        assert_eq!(cookies.color, "ctp-mocha");
+        assert_eq!(cookies.accent, "");
+        assert_eq!(cookies.radius, "0.5rem");
+    }
+
+    #[test]
+    fn init_script_sanitizes_defaults() {
+        let script = theme_init_script(Theme::Dark, "brand-1", "bad\"value", "0.75rem");
+        assert!(script.contains("\"dark\""));
+        assert!(script.contains("\"brand-1\""));
+        assert!(!script.contains("bad\"value"));
+        assert!(script.contains("\"0.75rem\""));
     }
 }

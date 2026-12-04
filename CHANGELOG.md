@@ -9,6 +9,50 @@ touched; `cargo nocli components status` and a diff are how you deal with those.
 installed before the lock existed reads `not in lock`: the tool cannot tell whether it was edited,
 so diff it too and `components add <name> --force` to record it.
 
+## 0.6.8
+
+First-class SSR and hydration support across the primitives, theme provider, and CLI. `cargo-nocli`
+is 0.4.3 with `--cargo-leptos` support (and auto-detection of `[package.metadata.leptos]`). Note:
+`src/components/toast.rs` changed to avoid calling `js_sys::Date::now()` during render, so run
+`cargo nocli components update --apply` if you have `toast` installed.
+
+### Added
+
+- **Leptos mode features (`ssr`, `hydrate`, `csr`):** optional crate features forwarding to
+  `leptos/{ssr,hydrate,csr}`.
+- **Request-scoped IDs (`provide_id_context`, `IdProvider`):** `next_id` now resolves an `AtomicU64`
+  counter from context or automatically attaches one to the root `Owner` of the render tree, so
+  concurrent SSR requests never share a counter and server HTML matches client hydration.
+  `provide_id_context()` / `<IdProvider>` can be used to isolate subtrees such as islands.
+- **SSR theme support (`ThemeScript`, `theme_init_script`, `ThemeCookies`):**
+  - `ThemeCookies::from_cookie_header` parses and validates `ui-theme`, `ui-color-theme`,
+    `ui-accent`, and `ui-radius` from an HTTP `Cookie` header on the server.
+  - `ThemeScript` (and `theme_init_script`) emits a tiny synchronous inline `<script>` for `<head>`
+    that applies `localStorage` and `prefers-color-scheme` onto `<html>` before first paint to
+    prevent theme flash.
+  - `ThemeProvider` gains `default_theme` and `cookie` props, defers `localStorage` / `matchMedia`
+    reads into `Effect::new` under SSR/hydration, and optionally syncs `document.cookie`.
+- **CLI `cargo-leptos` mode (`cargo-nocli` 0.4.3):** `cargo nocli init` auto-detects
+  `[package.metadata.leptos]` (or accepts `--cargo-leptos` / `--trunk`), skips `Trunk.toml` and
+  `index.html`, sets `tailwind-input-file` in `[package.metadata.leptos]`, and adds
+  `nocomponents/ssr` and `nocomponents/hydrate` to `[features].ssr` and `[features].hydrate` when
+  present.
+
+### Fixed
+
+- Guarded render-time browser/WASM calls (`use_media_query`, `track_input_modality`,
+  `listen_click`, `FloatingPortal` fullscreen check, `SidebarProviderRoot` `stored_open`,
+  `CalendarRoot` `DateNames`, and `ToastItem` `last_start`) so server rendering never panics or
+  mismatches initial hydration.
+- Replaced `LocalStorage` (`SendWrapper`) slots holding `None::<T>` browser handles across
+  `Drag`, `LongPress`, `DialogRoot`, `CarouselContentRoot`, `ScrollAreaViewportRoot`, `ButtonRoot`,
+  `on_form_reset_in`, `VideoPlayerRoot`, `SortableRoot`, and `SortableWindowRoot` with
+  `Option<SendWrapper<T>>` (or `Send + Sync` handles), preventing panics when an SSR `Owner` is
+  dropped on another worker thread.
+- Erased `SheetScrim` and `SheetHeader` with `.into_any()` (`src/utils/sheet.rs`) and set
+  `#![recursion_limit = "256"]` in `src/lib.rs` so downstream SSR crates compile within Rust's
+  default recursion limit.
+
 ## 0.6.7
 
 Floating menus, selects, popovers and comboboxes now stay inside the viewport even when their

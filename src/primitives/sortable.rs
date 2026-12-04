@@ -164,7 +164,7 @@ pub struct SortableContext {
     progress: Callback<SortableProgress, String>,
     on_move: Callback<SortableMove>,
     /// The gesture a pointer move is running, so Escape can end it.
-    aborter: StoredValue<Option<Drag>, LocalStorage>,
+    aborter: StoredValue<Option<Drag>>,
 }
 
 pub fn use_sortable() -> SortableContext {
@@ -786,7 +786,7 @@ pub fn SortableRoot(
         announce: announce.unwrap_or_else(|| Callback::new(|e| default_announcement(&e))),
         progress: progress.unwrap_or_else(|| Callback::new(|p| default_progress(&p))),
         on_move,
-        aborter: StoredValue::new_local(None),
+        aborter: StoredValue::new(None),
     };
 
     let held = Memo::new(move |_| dragging.with(|d| d.as_ref().is_some_and(|d| d.pointer)));
@@ -899,7 +899,7 @@ pub fn SortableItemRoot(
     let key = StoredValue::new(value.clone());
     let off = Signal::derive(move || ctx.disabled.get() || disabled.get());
 
-    let gesture: StoredValue<Option<Drag>, LocalStorage> = StoredValue::new_local(None);
+    let gesture: StoredValue<Option<Drag>> = StoredValue::new(None);
     let drag = use_drag(move |point| ctx.pointer_move(&key.get_value(), point))
         .on_start(move |_| ctx.aborter.set_value(gesture.get_value()))
         .on_end(move |_| ctx.pointer_end(&key.get_value()));

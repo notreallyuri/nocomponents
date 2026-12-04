@@ -25,6 +25,7 @@ use leptos::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use web_sys::{Element, MouseEvent};
 
 /// What the button does to a form around it.
@@ -127,7 +128,8 @@ pub fn ButtonRoot(
     // an `on:click` in the markup. Captured, so the refusal comes before any handler the caller put
     // on the same node, which would otherwise run on a button that is meant to be inert.
     if render.is_some() {
-        let listener = StoredValue::new_local(None::<(Element, Closure<dyn FnMut(MouseEvent)>)>);
+        let listener =
+            StoredValue::new(None::<SendWrapper<(Element, Closure<dyn FnMut(MouseEvent)>)>>);
 
         Effect::new(move |_| {
             let Some(el) = node_ref.get() else {
@@ -154,11 +156,12 @@ pub fn ButtonRoot(
                 closure.as_ref().unchecked_ref(),
                 true,
             );
-            listener.set_value(Some((el, closure)));
+            listener.set_value(Some(SendWrapper::new((el, closure))));
         });
 
         on_cleanup(move || {
-            if let Some(Some((el, closure))) = listener.try_update_value(|held| held.take()) {
+            if let Some(Some(held)) = listener.try_update_value(|held| held.take()) {
+                let (el, closure) = held.take();
                 let _ = el.remove_event_listener_with_callback_and_bool(
                     "click",
                     closure.as_ref().unchecked_ref(),

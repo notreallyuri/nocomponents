@@ -18,6 +18,7 @@ use leptos::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use web_sys::{Element, HtmlElement, ResizeObserver};
 
 /// A thumb never shrinks below this: a two-pixel thumb is a target nobody can hit.
@@ -135,7 +136,7 @@ pub fn ScrollAreaViewportRoot(
 ) -> impl IntoView {
     let ctx = use_scroll_area();
     let content_ref = AnyNodeRef::new();
-    let observer = StoredValue::new_local(None::<ResizeObserver>);
+    let observer = StoredValue::new(None::<SendWrapper<ResizeObserver>>);
 
     Effect::new(move |_| {
         let (Some(viewport), Some(content)) = (
@@ -158,7 +159,7 @@ pub fn ScrollAreaViewportRoot(
         if let Ok(resize_observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) {
             resize_observer.observe(&viewport);
             resize_observer.observe(&content);
-            observer.set_value(Some(resize_observer));
+            observer.set_value(Some(SendWrapper::new(resize_observer)));
         }
         // The observer holds the closure; both go when it is disconnected below.
         callback.forget();

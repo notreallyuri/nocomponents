@@ -145,7 +145,8 @@ pub fn SidebarProviderRoot(
     children: Children,
 ) -> impl IntoView {
     let controlled = open.is_some();
-    let start = if controlled {
+    let can_read_storage = crate::utils::can_read_browser_during_render();
+    let start = if controlled || !can_read_storage {
         default_open
     } else {
         stored_open().unwrap_or(default_open)
@@ -163,9 +164,20 @@ pub fn SidebarProviderRoot(
     };
 
     // A controlled sidebar belongs to its caller: storing it would contradict their own initial
-    // value on the next load.
+    // value on the next load. Under SSR/hydration, restore from storage on first mount before
+    // persisting so initial hydration matches server output.
     if !controlled {
+        let restored = StoredValue::new(can_read_storage);
         Effect::new(move |_| {
+            if !restored.get_value() {
+                restored.set_value(true);
+                if let Some(stored) = stored_open()
+                    && context.open.get_untracked() != stored
+                {
+                    context.open.set(stored);
+                    return;
+                }
+            }
             let open = context.open.get();
             if let Ok(Some(storage)) = window().local_storage() {
                 let _ = storage.set_item(STORAGE_KEY, if open { "true" } else { "false" });

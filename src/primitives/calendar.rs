@@ -285,14 +285,21 @@ pub fn CalendarRoot(
         preview: RwSignal::new(None),
         grid_ref: AnyNodeRef::new(),
         label_id: RwSignal::new(next_id("calendar-label")),
-        names: RwSignal::new(DateNames::new(&locale.get_untracked())),
+        names: RwSignal::new(if crate::utils::can_read_browser_during_render() {
+            DateNames::new(&locale.get_untracked())
+        } else {
+            DateNames::default()
+        }),
     };
 
     // Resolving is a dozen trips into `Intl`, so it happens when the tag changes and not when
-    // anything else about the calendar does.
+    // anything else about the calendar does. Under SSR/hydration the initial names start at the
+    // English fallback and resolve once on mount when `locale` is non-empty.
     Effect::new(move |previous: Option<String>| {
         let locale = locale.get();
-        if previous.as_deref() != Some(locale.as_str()) {
+        if previous.as_deref() != Some(locale.as_str())
+            && (previous.is_some() || !locale.is_empty())
+        {
             ctx.names.set(DateNames::new(&locale));
         }
         locale

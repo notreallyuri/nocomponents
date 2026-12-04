@@ -18,6 +18,7 @@ use leptos::{
     wasm_bindgen::{JsCast, closure::Closure},
 };
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use web_sys::{HtmlElement, ResizeObserver};
 
 /// The attribute that marks a slide, so the track can find them in document order.
@@ -337,7 +338,7 @@ pub fn CarouselContentRoot(
 ) -> impl IntoView {
     let ctx = use_carousel();
 
-    let observer = StoredValue::new_local(None::<ResizeObserver>);
+    let observer = StoredValue::new(None::<SendWrapper<ResizeObserver>>);
 
     // How far the track can go depends on how much of it is on screen, which nothing reactive
     // reports: it changes when slides come and go, and when the track is resized without its
@@ -362,7 +363,7 @@ pub fn CarouselContentRoot(
         let callback = Closure::<dyn Fn()>::new(move || ctx.sync());
         if let Ok(resize_observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) {
             resize_observer.observe(&track);
-            observer.set_value(Some(resize_observer));
+            observer.set_value(Some(SendWrapper::new(resize_observer)));
         }
         // The observer holds the closure; both go when it is disconnected below.
         callback.forget();

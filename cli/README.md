@@ -34,6 +34,12 @@ cargo nocli components add button dialog
 and a `tailwind-css` link to the installed stylesheet) so `trunk build` works on a fresh project.
 It never overwrites an `index.html`, a stylesheet or a `Trunk.toml` that is already there.
 
+For `cargo-leptos` SSR projects (auto-detected when `Cargo.toml` has `[package.metadata.leptos]`,
+or forced with `cargo nocli init --cargo-leptos` / bypassed with `--trunk`), `init` skips
+`Trunk.toml` and `index.html`, sets `tailwind-input-file` in `[package.metadata.leptos]`, and adds
+`nocomponents/ssr` and `nocomponents/hydrate` to `[features].ssr` and `[features].hydrate` when
+present.
+
 The installed `globals.css` is the docs' stylesheet without its font import, so `--font-sans` is
 set to `ui-sans-serif, system-ui, sans-serif` rather than the docs' Figtree, which nothing in your
 project loads. Import a font and point `--font-sans` at it when you want one.

@@ -166,6 +166,7 @@ use leptos::{
     prelude::*,
     wasm_bindgen::{JsCast, closure::Closure},
 };
+use send_wrapper::SendWrapper;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use web_sys::{Element, FocusOptions, HtmlElement, ResizeObserver};
 
@@ -272,7 +273,7 @@ pub struct SortableWindowContext {
     progress: Callback<SortableProgress, String>,
     on_move: Callback<SortableWindowMove>,
     /// The one pointer gesture of the list: a press on any row or handle starts it.
-    drag: StoredValue<Option<Drag>, LocalStorage>,
+    drag: StoredValue<Option<Drag>>,
     /// The row the press that started it landed on.
     pressed: StoredValue<usize>,
 }
@@ -988,7 +989,7 @@ pub fn SortableWindowRoot(
         announce: announce.unwrap_or_else(|| Callback::new(|e| default_announcement(&e))),
         progress: progress.unwrap_or_else(|| Callback::new(|p| default_progress(&p))),
         on_move,
-        drag: StoredValue::new_local(None),
+        drag: StoredValue::new(None),
         pressed: StoredValue::new(0),
     };
 
@@ -1048,7 +1049,7 @@ pub fn SortableWindowRoot(
         rows
     });
 
-    let observer = StoredValue::new_local(None::<ResizeObserver>);
+    let observer = StoredValue::new(None::<SendWrapper<ResizeObserver>>);
     scroller.on_load(move |element| {
         let element: HtmlElement = element.unchecked_into();
         context.height.set(element.client_height() as f64);
@@ -1059,7 +1060,7 @@ pub fn SortableWindowRoot(
         });
         if let Ok(found) = ResizeObserver::new(on_resize.as_ref().unchecked_ref()) {
             found.observe(&element);
-            observer.set_value(Some(found));
+            observer.set_value(Some(SendWrapper::new(found)));
         }
         on_resize.forget();
     });

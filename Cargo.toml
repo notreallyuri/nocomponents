@@ -1,6 +1,6 @@
 [package]
 name = "nocomponents"
-version = "0.6.7"
+version = "0.6.8"
 edition = "2024"
 description = "Unstyled behaviour primitives for Leptos, and a shadcn/ui-styled layer you install as source you own"
 repository = "https://github.com/notreallyuri/nocomponents"
@@ -37,6 +37,9 @@ icons = []
 components = ["primitives", "icons"]
 theme = []
 highlight = ["nocomponents-core/highlight"]
+ssr = ["leptos/ssr"]
+hydrate = ["leptos/hydrate"]
+csr = ["leptos/csr"]
 
 full = ["components", "theme", "highlight", "all-elements"]
 
@@ -254,6 +257,7 @@ features = [
   "Storage",
   "MediaQueryList",
   "VisualViewport",
+  "HtmlDocument",
   # Copy buttons.
   "Navigator",
   "Clipboard",
@@ -291,6 +295,8 @@ features = [
 [dev-dependencies]
 # `tests/features.rs` reads this file back, to check the feature table against the imports.
 toml = "1.0"
+# `tests/ssr.rs` renders components under an `SsrSharedContext` like an SSR server does.
+hydration_context = "0.3"
 
 # The docs app's debug wasm was 2.2 GB, nearly all of it DWARF, and past that rust-lld segfaults
 # rather than erroring. Line tables keep panic locations in the browser console at a fraction of

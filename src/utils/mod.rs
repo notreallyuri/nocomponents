@@ -19,12 +19,92 @@ pub use nocomponents_core::highlight;
 pub mod theme;
 
 use floating_ui_leptos::Placement;
-use leptos::{ev, prelude::*};
-use std::cell::Cell;
+use leptos::{context::Provider, ev, prelude::*};
+use std::{
+    cell::Cell,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 use types::{Align, Side};
 
 thread_local! {
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Default)]
+struct IdCounter(Arc<AtomicU64>);
+
+static ID_INIT: Mutex<()> = Mutex::new(());
+
+/// Whether the current execution is running in a real browser environment.
+pub(crate) fn is_browser() -> bool {
+    cfg!(target_arch = "wasm32") && !leptos::prelude::is_server()
+}
+
+/// Whether render-time code may inspect browser APIs (`localStorage`, `matchMedia`, `Intl`)
+/// without causing a server panic or a hydration mismatch against SSR markup.
+pub(crate) fn can_read_browser_during_render() -> bool {
+    if !is_browser() {
+        return false;
+    }
+
+    #[cfg(any(feature = "ssr", feature = "hydrate"))]
+    {
+        Owner::current_shared_context()
+            .map(|sc| sc.is_browser() && !sc.during_hydration())
+            .unwrap_or(true)
+    }
+
+    #[cfg(not(any(feature = "ssr", feature = "hydrate")))]
+    {
+        true
+    }
+}
+
+/// Starts a fresh per-render id sequence in the current reactive [`Owner`].
+///
+/// [`next_id`] automatically attaches a counter to the root [`Owner`] so concurrent SSR requests
+/// never share a counter. Call this (or mount [`IdProvider`]) when an isolated subtree such as a
+/// Leptos island should own its own sequence.
+pub fn provide_id_context() {
+    provide_context(IdCounter::default());
+}
+
+/// Scopes [`next_id`] to a fresh sequence for everything inside `children`.
+#[component]
+pub fn IdProvider(children: Children) -> impl IntoView {
+    view! { <Provider value=IdCounter::default()>{children()}</Provider> }
+}
+
+fn next_id_value() -> u64 {
+    if let Some(counter) = use_context::<IdCounter>() {
+        return counter.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    if let Some(mut root) = Owner::current() {
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        let counter = root.with(|| {
+            let _guard = ID_INIT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(counter) = use_context::<IdCounter>() {
+                counter
+            } else {
+                let counter = IdCounter::default();
+                provide_context(counter.clone());
+                counter
+            }
+        });
+        return counter.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    NEXT_ID.with(|next| {
+        let n = next.get();
+        next.set(n + 1);
+        n
+    })
 }
 
 /// A document-unique id, for the `aria-*` attributes that have to point at another element.
@@ -32,11 +112,7 @@ thread_local! {
 /// Components mint their own rather than asking callers for one: `aria-labelledby` needs an id on
 /// the label whether or not anybody wanted to write one.
 pub fn next_id(prefix: &str) -> String {
-    let n = NEXT_ID.with(|next| {
-        let n = next.get();
-        next.set(n + 1);
-        n
-    });
+    let n = next_id_value();
 
     format!("nc-{prefix}-{n}")
 }
@@ -50,7 +126,21 @@ pub fn next_id(prefix: &str) -> String {
 /// Listens for `resize` rather than to the `MediaQueryList` itself: the query is re-read on each
 /// event, so what this says and what CSS is doing cannot drift apart.
 pub fn use_media_query(query: &'static str) -> Signal<bool> {
-    let matches = RwSignal::new(query_matches(query));
+    let initial = if can_read_browser_during_render() {
+        query_matches(query)
+    } else {
+        false
+    };
+    let matches = RwSignal::new(initial);
+
+    if is_browser() {
+        Effect::new(move |_| {
+            let now = query_matches(query);
+            if matches.get_untracked() != now {
+                matches.set(now);
+            }
+        });
+    }
 
     let listener = window_event_listener(ev::resize, move |_| {
         let now = query_matches(query);

@@ -24,6 +24,7 @@
 use crate::primitives::drag::{DragPoint, use_drag};
 use leptos::{context::Provider, ev, prelude::*, wasm_bindgen, wasm_bindgen::JsCast};
 use leptos_node_ref::AnyNodeRef;
+use send_wrapper::SendWrapper;
 use web_sys::{Element, HtmlMediaElement, TextTrack, TextTrackKind, TextTrackMode};
 
 /// The readable text of a cue, with WebVTT's own markup taken out.
@@ -295,7 +296,7 @@ pub struct VideoPlayerContext {
     /// `<video>` in fullscreen draws the browser's own controls over ours.
     pub root_ref: AnyNodeRef,
     on_skip: Option<Callback<VideoPlayerStep>>,
-    idle: StoredValue<Option<TimeoutHandle>, LocalStorage>,
+    idle: StoredValue<Option<TimeoutHandle>>,
     idle_delay: u64,
 }
 
@@ -791,7 +792,7 @@ pub fn VideoPlayerRoot(
         video_ref: AnyNodeRef::new(),
         root_ref,
         on_skip,
-        idle: StoredValue::new_local(None),
+        idle: StoredValue::new(None),
         idle_delay,
     };
 
@@ -813,15 +814,15 @@ pub fn VideoPlayerRoot(
     // handler because a `Closure` that is dropped leaves the browser calling into freed memory,
     // and the track because it is the only way to take the handler off again when the reader
     // switches language.
-    let cue_handler = StoredValue::new_local(None::<wasm_bindgen::closure::Closure<dyn FnMut()>>);
-    let wired = StoredValue::new_local(None::<TextTrack>);
+    let cue_handler =
+        StoredValue::new(None::<SendWrapper<wasm_bindgen::closure::Closure<dyn FnMut()>>>);
+    let wired = StoredValue::new(None::<SendWrapper<TextTrack>>);
 
     let unwire = move || {
-        wired.update_value(|track| {
-            if let Some(track) = track.take() {
-                track.set_oncuechange(None);
-            }
-        });
+        let track = wired.try_update_value(|slot| slot.take()).flatten();
+        if let Some(track) = track {
+            track.set_oncuechange(None);
+        }
         cue_handler.set_value(None);
     };
 
@@ -835,8 +836,8 @@ pub fn VideoPlayerRoot(
                 ctx.sync_cues();
             });
             track.set_oncuechange(Some(handler.as_ref().unchecked_ref()));
-            wired.set_value(Some(track));
-            cue_handler.set_value(Some(handler));
+            wired.set_value(Some(SendWrapper::new(track)));
+            cue_handler.set_value(Some(SendWrapper::new(handler)));
         }
 
         // The switch itself changes what is on screen, and `cuechange` will not fire until the
@@ -959,12 +960,14 @@ pub fn VideoPlayerVideoRoot(
     // The system player that `webkitEnterFullscreen` opens is not the document's fullscreen, so
     // `fullscreenchange` says nothing about it; the video's own events do. Wired by hand
     // because the element is already at the most attributes a view can hold.
-    let webkit = StoredValue::new_local(
-        None::<(
-            HtmlMediaElement,
-            wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
-            wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
-        )>,
+    let webkit = StoredValue::new(
+        None::<
+            SendWrapper<(
+                HtmlMediaElement,
+                wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+                wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+            )>,
+        >,
     );
     Effect::new(move |_| {
         let Some(media) = ctx.media() else {
@@ -985,10 +988,11 @@ pub fn VideoPlayerVideoRoot(
         );
         let _ = media
             .add_event_listener_with_callback("webkitendfullscreen", end.as_ref().unchecked_ref());
-        webkit.set_value(Some((media, begin, end)));
+        webkit.set_value(Some(SendWrapper::new((media, begin, end))));
     });
     on_cleanup(move || {
-        if let Some((media, begin, end)) = webkit.try_update_value(|wired| wired.take()).flatten() {
+        if let Some(held) = webkit.try_update_value(|wired| wired.take()).flatten() {
+            let (media, begin, end) = held.take();
             let _ = media.remove_event_listener_with_callback(
                 "webkitbeginfullscreen",
                 begin.as_ref().unchecked_ref(),

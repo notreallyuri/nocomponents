@@ -60,7 +60,7 @@ pub fn presentation_attr(sheet: bool) -> &'static str {
 /// `touch-action` is off so a finger dragged over it cannot start a scroll. A dialog does not need
 /// this: its overlay is already a scrim, and its portal holds the lock.
 #[component]
-pub fn SheetScrim(sheet: Signal<bool>, open: Signal<bool>, close: Callback<()>) -> impl IntoView {
+pub fn SheetScrim(sheet: Signal<bool>, open: Signal<bool>, close: Callback<()>) -> AnyView {
     use_scroll_lock(Signal::derive(move || sheet.get() && open.get()));
 
     view! {
@@ -78,6 +78,7 @@ pub fn SheetScrim(sheet: Signal<bool>, open: Signal<bool>, close: Callback<()>) 
             ></div>
         </Show>
     }
+    .into_any()
 }
 
 /// The grabber and the optional title and close button at the top of a sheet. Renders nothing at
@@ -98,7 +99,7 @@ pub fn SheetHeader(
     #[prop(default = true.into(), into)] show_close: Signal<bool>,
     #[prop(default = "Close".into(), into)] close_label: Signal<String>,
     #[prop(default = None, into)] close_icon: Option<ViewFn>,
-) -> impl IntoView {
+) -> AnyView {
     let close_icon = StoredValue::new(close_icon);
     let has_close = move || close.is_some() && show_close.get();
     let has_bar = move || has_close() || !title.with(|title| title.is_empty());
@@ -160,4 +161,5 @@ pub fn SheetHeader(
             </div>
         </Show>
     }
+    .into_any()
 }

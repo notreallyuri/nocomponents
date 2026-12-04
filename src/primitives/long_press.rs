@@ -31,7 +31,7 @@ pub struct LongPress {
     delay: Signal<f64>,
     on_trigger: Callback<LongPressPoint>,
     drag: Drag,
-    timer: StoredValue<Option<TimeoutHandle>, LocalStorage>,
+    timer: StoredValue<Option<TimeoutHandle>>,
     origin: StoredValue<LongPressPoint>,
 }
 
@@ -40,7 +40,7 @@ pub struct LongPress {
 /// Attach it yourself: `on:pointerdown=move |e| long_press.start(&e)`. Guards such as `disabled`
 /// belong with the caller, as they do for [`use_drag`].
 pub fn use_long_press(on_trigger: impl Fn(LongPressPoint) + Send + Sync + 'static) -> LongPress {
-    let timer: StoredValue<Option<TimeoutHandle>, LocalStorage> = StoredValue::new_local(None);
+    let timer: StoredValue<Option<TimeoutHandle>> = StoredValue::new(None);
     let origin = StoredValue::new(LongPressPoint::default());
     let tolerance = MOVE_TOLERANCE;
 

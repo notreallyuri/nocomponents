@@ -28,6 +28,10 @@ thread_local! {
 /// The listeners live for the page, like the dismissable layer's: there is one pair, and nothing
 /// is gained by taking them off.
 pub fn track_input_modality() {
+    if !crate::utils::is_browser() {
+        return;
+    }
+
     if INSTALLED.with(|installed| installed.replace(true)) {
         return;
     }

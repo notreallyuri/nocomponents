@@ -208,7 +208,7 @@ fn ToastItem(
     });
 
     let remaining = RwSignal::new(toast.duration);
-    let last_start = RwSignal::new(js_sys::Date::now());
+    let last_start = RwSignal::new(None::<f64>);
     let timeout_handle: StoredValue<Option<TimeoutHandle>> = StoredValue::new(None);
 
     Effect::new(move |_| {
@@ -217,10 +217,13 @@ fn ToastItem(
                 handle.clear();
                 timeout_handle.set_value(None);
             }
-            let elapsed = js_sys::Date::now() - last_start.get();
+            let elapsed = last_start
+                .get()
+                .map(|start| js_sys::Date::now() - start)
+                .unwrap_or(0.0);
             remaining.update(|r| *r = (*r - elapsed).max(0.0));
         } else {
-            last_start.set(js_sys::Date::now());
+            last_start.set(Some(js_sys::Date::now()));
             let r = remaining.get();
 
             if r > 0.0 {
