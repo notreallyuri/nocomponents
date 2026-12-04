@@ -2,7 +2,11 @@
 
 use crate::{config::Config, manifest, remote::Source};
 use anyhow::{Context, Result};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{IsTerminal, Write},
+    path::Path,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InitMode {
@@ -12,12 +16,19 @@ pub enum InitMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StyleConflict {
+    Prompt,
+    Merge,
+    Force,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
     Trunk,
     CargoLeptos,
 }
 
-pub async fn run(source: &Source, mode: InitMode) -> Result<()> {
+pub async fn run(source: &Source, mode: InitMode, conflict: StyleConflict) -> Result<()> {
     manifest::require_cargo_project()?;
     source.announce("installing from").await?;
 
@@ -39,7 +50,7 @@ pub async fn run(source: &Source, mode: InitMode) -> Result<()> {
         config
     };
 
-    install_styles(source, &config).await?;
+    install_styles(source, &config, conflict).await?;
 
     match target {
         Target::Trunk => {
@@ -74,13 +85,8 @@ fn resolve_target(mode: InitMode, cargo_toml: &str) -> Result<Target> {
         InitMode::Trunk => Ok(Target::Trunk),
         InitMode::CargoLeptos => Ok(Target::CargoLeptos),
         InitMode::Auto => {
-            let doc: toml::Table = toml::from_str(cargo_toml).context("parsing Cargo.toml")?;
-            let has_leptos_meta = doc
-                .get("package")
-                .and_then(|p| p.get("metadata"))
-                .and_then(|m| m.get("leptos"))
-                .is_some();
-            Ok(if has_leptos_meta {
+            toml::from_str::<toml::Table>(cargo_toml).context("parsing Cargo.toml")?;
+            Ok(if manifest::is_cargo_leptos(cargo_toml) {
                 Target::CargoLeptos
             } else {
                 Target::Trunk
@@ -249,19 +255,39 @@ fn insert_feature_item(cargo_toml: &str, feature: &str, item: &str) -> Option<St
     Some(out)
 }
 
-async fn install_styles(source: &Source, config: &Config) -> Result<()> {
+async fn install_styles(source: &Source, config: &Config, conflict: StyleConflict) -> Result<()> {
     let css = Path::new(&config.style.css);
     if let Some(parent) = css.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
 
-    if css.exists() {
-        println!("{} is already here, leaving it alone", css.display());
-    } else {
-        let sheet = source.stylesheet("globals.css").await?;
-        fs::write(css, project_stylesheet(&sheet))
-            .with_context(|| format!("writing {}", css.display()))?;
+    let sheet = project_stylesheet(&source.stylesheet("globals.css").await?);
+    if !css.exists() {
+        fs::write(css, &sheet).with_context(|| format!("writing {}", css.display()))?;
         println!("wrote {}", css.display());
+    } else {
+        let existing =
+            fs::read_to_string(css).with_context(|| format!("reading {}", css.display()))?;
+        if has_nocomponents_styles(&existing) && conflict != StyleConflict::Force {
+            println!(
+                "{} already has nocomponents styles, leaving it alone",
+                css.display()
+            );
+        } else {
+            let action = resolve_style_conflict(css, conflict)?;
+            match action {
+                StyleAction::Overwrite => {
+                    fs::write(css, &sheet).with_context(|| format!("writing {}", css.display()))?;
+                    println!("wrote {}", css.display());
+                }
+                StyleAction::Merge => {
+                    let merged = merge_stylesheet(&existing, &sheet);
+                    fs::write(css, merged).with_context(|| format!("writing {}", css.display()))?;
+                    println!("merged nocomponents styles into {}", css.display());
+                }
+                StyleAction::Skip => {}
+            }
+        }
     }
 
     let animate = css.with_file_name("animate.css");
@@ -273,6 +299,115 @@ async fn install_styles(source: &Source, config: &Config) -> Result<()> {
         println!("wrote {}", animate.display());
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StyleAction {
+    Merge,
+    Overwrite,
+    Skip,
+}
+
+fn has_nocomponents_styles(css: &str) -> bool {
+    css.contains("--color-background:")
+        && css.contains("@custom-variant dark")
+        && css.contains("animate.css")
+}
+
+fn resolve_style_conflict(css: &Path, conflict: StyleConflict) -> Result<StyleAction> {
+    match conflict {
+        StyleConflict::Force => return Ok(StyleAction::Overwrite),
+        StyleConflict::Merge => return Ok(StyleAction::Merge),
+        StyleConflict::Prompt => {}
+    }
+
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!(
+            "warning: {} already exists without nocomponents theme tokens (--background, @custom-variant dark, animate.css); components will render unstyled until you re-run with `cargo nocli init --merge` or `--force`",
+            css.display()
+        );
+        return Ok(StyleAction::Skip);
+    }
+
+    eprintln!(
+        "warning: {} already exists without nocomponents theme tokens (--background, @custom-variant dark, animate.css).",
+        css.display()
+    );
+    eprintln!("Without them, components will render unstyled.");
+    print!("  [m]erge tokens into it, [o]verwrite it, or [s]kip? [M/o/s]: ");
+    std::io::stdout().flush().context("flushing stdout")?;
+
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .context("reading prompt response")?;
+    let answer = line.trim().to_ascii_lowercase();
+    match answer.as_str() {
+        "" | "m" | "merge" => Ok(StyleAction::Merge),
+        "o" | "overwrite" => Ok(StyleAction::Overwrite),
+        _ => {
+            eprintln!(
+                "warning: skipped {} — re-run with `cargo nocli init --merge` or `--force` so components are styled",
+                css.display()
+            );
+            Ok(StyleAction::Skip)
+        }
+    }
+}
+
+fn merge_stylesheet(existing: &str, template: &str) -> String {
+    let has_tailwind = existing.lines().any(|line| is_import(line, "tailwindcss"));
+    let has_animate = existing
+        .lines()
+        .any(|line| is_import(line, "./animate.css") || is_import(line, "animate.css"));
+
+    let mut body = Vec::new();
+    for line in template.lines() {
+        if is_import(line, "tailwindcss") || is_import(line, "./animate.css") {
+            continue;
+        }
+        body.push(line);
+    }
+    let body_text = body.join("\n");
+    let body_text = body_text.trim_start_matches('\n');
+
+    let mut out = String::new();
+    if has_tailwind {
+        let mut inserted_animate = has_animate;
+        for line in existing.lines() {
+            out.push_str(line);
+            out.push('\n');
+            if !inserted_animate && is_import(line, "tailwindcss") {
+                out.push_str("@import \"./animate.css\";\n");
+                inserted_animate = true;
+            }
+        }
+    } else {
+        out.push_str("@import \"tailwindcss\";\n");
+        if !has_animate {
+            out.push_str("@import \"./animate.css\";\n");
+        }
+        if !existing.trim().is_empty() {
+            out.push('\n');
+            out.push_str(existing.trim_end());
+            out.push('\n');
+        }
+    }
+
+    let trimmed = out.trim_end();
+    let mut final_out = String::with_capacity(trimmed.len() + body_text.len() + 32);
+    final_out.push_str(trimmed);
+    final_out.push_str("\n\n/* nocomponents */\n");
+    final_out.push_str(body_text);
+    if !final_out.ends_with('\n') {
+        final_out.push('\n');
+    }
+    final_out
+}
+
+fn is_import(line: &str, target: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == format!("@import \"{target}\";") || trimmed == format!("@import '{target}';")
 }
 
 fn index_html(config: &Config) -> Result<()> {
@@ -426,5 +561,40 @@ mod tests {
 
         let (_, added_again) = super::wire_leptos_features(&out).unwrap();
         assert!(added_again.is_empty());
+    }
+
+    #[test]
+    fn merges_tokens_into_existing_tailwind_stylesheet() {
+        let existing = "@import \"tailwindcss\";\n\nbody {\n  color: red;\n}\n";
+        let template = "@import \"tailwindcss\";\n@import \"./animate.css\";\n\n@custom-variant dark (&:is(.dark *));\n:root { --background: white; }\n";
+        let merged = super::merge_stylesheet(existing, template);
+        let tw_pos = merged.find("@import \"tailwindcss\";").unwrap();
+        let anim_pos = merged.find("@import \"./animate.css\";").unwrap();
+        let body_pos = merged.find("body {").unwrap();
+        let dark_pos = merged.find("@custom-variant dark").unwrap();
+        assert!(tw_pos < anim_pos);
+        assert!(anim_pos < body_pos);
+        assert!(body_pos < dark_pos);
+        assert_eq!(merged.matches("@import \"tailwindcss\";").count(), 1);
+    }
+
+    #[test]
+    fn merges_imports_at_top_when_existing_lacks_tailwind() {
+        let existing = "body {\n  margin: 0;\n}\n";
+        let template = "@import \"tailwindcss\";\n@import \"./animate.css\";\n\n@custom-variant dark (&:is(.dark *));\n";
+        let merged = super::merge_stylesheet(existing, template);
+        assert!(merged.starts_with("@import \"tailwindcss\";\n@import \"./animate.css\";\n"));
+        assert!(merged.contains("body {\n  margin: 0;\n}"));
+        assert!(merged.contains("@custom-variant dark"));
+    }
+
+    #[test]
+    fn detects_when_stylesheet_already_has_nocomponents_tokens() {
+        assert!(!super::has_nocomponents_styles(
+            "@import \"tailwindcss\";\nbody {}\n"
+        ));
+        assert!(super::has_nocomponents_styles(
+            "@import \"./animate.css\";\n@custom-variant dark (&:is(.dark *));\n@theme inline { --color-background: var(--background); }\n"
+        ));
     }
 }

@@ -1,4 +1,7 @@
-use crate::install::{MOD_BEGIN, MOD_END};
+use crate::{
+    install::{MOD_BEGIN, MOD_END},
+    manifest,
+};
 use anyhow::{Context, Result};
 use std::{fs, path::Path};
 
@@ -17,21 +20,56 @@ pub fn declare_install_dir(components: &str) -> Result<Option<String>> {
     }
 
     let top = segments[1];
-    let root = ["src/main.rs", "src/lib.rs"]
-        .into_iter()
-        .filter_map(|p| fs::read_to_string(p).ok())
-        .collect::<Vec<_>>();
-    if root.iter().any(|text| declares(text, top)) {
-        return Ok(None);
+    let cargo_toml = fs::read_to_string("Cargo.toml").ok();
+    let has_lib = Path::new("src/lib.rs").exists();
+    let has_main = Path::new("src/main.rs").exists();
+    let lib_text = fs::read_to_string("src/lib.rs").ok();
+    let main_text = fs::read_to_string("src/main.rs").ok();
+
+    Ok(check_root_declaration(
+        top,
+        cargo_toml.as_deref(),
+        has_lib,
+        has_main,
+        lib_text.as_deref(),
+        main_text.as_deref(),
+    ))
+}
+
+fn check_root_declaration(
+    top: &str,
+    cargo_toml: Option<&str>,
+    has_lib: bool,
+    has_main: bool,
+    lib_text: Option<&str>,
+    main_text: Option<&str>,
+) -> Option<String> {
+    let is_leptos = cargo_toml.is_some_and(manifest::is_cargo_leptos);
+    if is_leptos && has_lib {
+        if lib_text.is_some_and(|text| declares(text, top)) {
+            return None;
+        }
+        return Some(format!(
+            "src/lib.rs does not declare `mod {top};` — add it there, or the install directory is not part of the crate"
+        ));
     }
-    let root_name = if Path::new("src/lib.rs").exists() && !Path::new("src/main.rs").exists() {
+
+    if [main_text, lib_text]
+        .into_iter()
+        .flatten()
+        .any(|text| declares(text, top))
+    {
+        return None;
+    }
+
+    let root_name = if has_lib && !has_main {
         "src/lib.rs"
     } else {
         "src/main.rs"
     };
-    Ok(Some(format!(
+    Some(format!(
         "{root_name} does not declare `mod {top};` — add it there, or the install directory is not part of the crate"
-    )))
+    ))
 }
 
 fn module_file(dir: &str) -> String {
@@ -152,5 +190,32 @@ mod tests {
     fn a_declaration_run_twice_changes_nothing() {
         let once = with_declaration("", "nc").unwrap();
         assert!(with_declaration(&once, "nc").is_none());
+    }
+
+    #[test]
+    fn cargo_leptos_checks_lib_rs_even_when_main_rs_exists() {
+        let leptos_toml = "[package]\nname = \"app\"\n\n[package.metadata.leptos]\n";
+        let hint = check_root_declaration(
+            "components",
+            Some(leptos_toml),
+            true,
+            true,
+            Some("pub mod app;\n"),
+            Some("mod components;\nfn main() {}\n"),
+        );
+        assert!(
+            hint.unwrap()
+                .starts_with("src/lib.rs does not declare `mod components;`")
+        );
+
+        let ok = check_root_declaration(
+            "components",
+            Some(leptos_toml),
+            true,
+            true,
+            Some("pub mod components;\n"),
+            Some("fn main() {}\n"),
+        );
+        assert!(ok.is_none());
     }
 }

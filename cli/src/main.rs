@@ -41,6 +41,12 @@ enum Command {
         /// Configure for Trunk even when Cargo.toml has cargo-leptos metadata.
         #[arg(long, conflicts_with = "cargo_leptos")]
         trunk: bool,
+        /// Merge nocomponents tokens and imports into an existing stylesheet.
+        #[arg(long, conflicts_with = "force")]
+        merge: bool,
+        /// Overwrite an existing stylesheet with the nocomponents template.
+        #[arg(long)]
+        force: bool,
     },
     /// Work with the styled layer.
     Components {
@@ -119,6 +125,8 @@ async fn run(cli: Nocli) -> Result<()> {
         Command::Init {
             cargo_leptos,
             trunk,
+            merge,
+            force,
         } => {
             let mode = if cargo_leptos {
                 init::InitMode::CargoLeptos
@@ -127,7 +135,14 @@ async fn run(cli: Nocli) -> Result<()> {
             } else {
                 init::InitMode::Auto
             };
-            init::run(&source, mode).await
+            let conflict = if force {
+                init::StyleConflict::Force
+            } else if merge {
+                init::StyleConflict::Merge
+            } else {
+                init::StyleConflict::Prompt
+            };
+            init::run(&source, mode, conflict).await
         }
         Command::Components { command } => match command {
             Components::Add { names, .. } if names.is_empty() => {

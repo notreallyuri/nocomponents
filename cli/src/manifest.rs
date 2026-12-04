@@ -118,6 +118,18 @@ pub fn is_path_dependency() -> Result<bool> {
         .is_some())
 }
 
+pub fn is_cargo_leptos(cargo_toml: &str) -> bool {
+    toml::from_str::<toml::Table>(cargo_toml)
+        .ok()
+        .and_then(|doc| {
+            doc.get("package")?
+                .get("metadata")?
+                .get("leptos")
+                .map(|_| true)
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

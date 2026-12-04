@@ -9,6 +9,24 @@ touched; `cargo nocli components status` and a diff are how you deal with those.
 installed before the lock existed reads `not in lock`: the tool cannot tell whether it was edited,
 so diff it too and `components add <name> --force` to record it.
 
+## 0.6.9
+
+Fixes `SelectContent` height capping on tall viewports, clears Clippy 1.100 lints, and brings
+`cargo-nocli` `0.4.4` with two fixes for existing `cargo-leptos` projects. Run
+`cargo nocli components update --apply` if you have `select` installed.
+
+### Fixed
+
+- `SelectContent` (`src/components/select.rs`) now uses
+  `max-h-[min(24rem,var(--nc-available-height,calc(100dvh-1rem)))]`, restoring the `384px`
+  (`24rem`) cap on tall viewports while still shrinking to fit shorter viewports.
+- Simplified `can_read_browser_during_render` (`src/utils/mod.rs`) to satisfy `clippy::needless_bool`.
+- `cargo nocli init` (`0.4.4`) no longer silently keeps an existing starter stylesheet that lacks
+  nocomponents' tokens: interactive runs warn and prompt to merge (`--merge`) or overwrite
+  (`--force`), and non-interactive runs emit a warning to `stderr`.
+- `cargo nocli components add` and `icons add` (`0.4.4`) now check `src/lib.rs` (rather than
+  `src/main.rs`) for `mod <name>;` in `cargo-leptos` projects.
+
 ## 0.6.8
 
 First-class SSR and hydration support across the primitives, theme provider, and CLI. `cargo-nocli`

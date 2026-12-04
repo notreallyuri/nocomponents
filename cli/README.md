@@ -38,7 +38,9 @@ For `cargo-leptos` SSR projects (auto-detected when `Cargo.toml` has `[package.m
 or forced with `cargo nocli init --cargo-leptos` / bypassed with `--trunk`), `init` skips
 `Trunk.toml` and `index.html`, sets `tailwind-input-file` in `[package.metadata.leptos]`, and adds
 `nocomponents/ssr` and `nocomponents/hydrate` to `[features].ssr` and `[features].hydrate` when
-present.
+present. When an existing stylesheet lacks nocomponents' tokens, `init` warns and prompts to
+merge (`--merge`) or overwrite (`--force`). `components add` also checks `src/lib.rs` rather than
+`src/main.rs` for `mod components;` in `cargo-leptos` projects.
 
 The installed `globals.css` is the docs' stylesheet without its font import, so `--font-sans` is
 set to `ui-sans-serif, system-ui, sans-serif` rather than the docs' Figtree, which nothing in your

@@ -46,12 +46,11 @@ pub(crate) fn is_browser() -> bool {
 /// Whether render-time code may inspect browser APIs (`localStorage`, `matchMedia`, `Intl`)
 /// without causing a server panic or a hydration mismatch against SSR markup.
 pub(crate) fn can_read_browser_during_render() -> bool {
-    if !is_browser() {
-        return false;
-    }
-
     #[cfg(any(feature = "ssr", feature = "hydrate"))]
     {
+        if !is_browser() {
+            return false;
+        }
         Owner::current_shared_context()
             .map(|sc| sc.is_browser() && !sc.during_hydration())
             .unwrap_or(true)
@@ -59,7 +58,7 @@ pub(crate) fn can_read_browser_during_render() -> bool {
 
     #[cfg(not(any(feature = "ssr", feature = "hydrate")))]
     {
-        true
+        is_browser()
     }
 }
 
