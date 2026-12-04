@@ -21,6 +21,17 @@ everything with no classes in it — the behaviour primitives, `utils`, `middlew
 cargo install nocomponents-cli
 ```
 
+With Nix, the repository is a flake:
+
+```bash
+nix profile install github:notreallyuri/nocomponents
+```
+
+or, in a project's own flake, add it as an input and put
+`nocomponents.packages.${system}.default` in the dev shell beside `cargo`, which the CLI runs to add
+the dependency and which the package does not bring with it. `nix run` works too, with the
+subcommand spelled out: `nix run github:notreallyuri/nocomponents -- nocli components list`.
+
 ## Use
 
 ```bash

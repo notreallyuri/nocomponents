@@ -33,7 +33,7 @@ into `~/.cargo/registry`, and the tokens the classes are written against would s
 So the styled layer is **installed, not depended on**:
 
 ```bash
-cargo install nocomponents-cli
+cargo install nocomponents-cli   # or: nix profile install github:notreallyuri/nocomponents
 
 cd my-leptos-app
 cargo nocli init
