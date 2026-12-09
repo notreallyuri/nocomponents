@@ -5,7 +5,13 @@
 //!
 //! Dragging goes through [`crate::primitives::drag`], so a pointer that leaves the track mid-drag
 //! still belongs to the drag. Positions are geometry, so this layer writes the inline
-//! `left`/`width`.
+//! `left`/`width` — or `right`, `bottom` or `top` when the track runs the other way.
+//!
+//! A horizontal track runs left to right and a vertical one bottom to top. `inverted` flips the
+//! axis it is on, so a vertical page scrubber can start at the top and a right-to-left track can
+//! start at the right: the pointer, the thumbs, the range and the arrow keys along the axis all
+//! follow, while `aria-valuemin`, `aria-valuemax` and `aria-valuenow` stay the values themselves.
+//! `data-inverted="true"` is written wherever `data-orientation` is, for styling to target.
 //!
 //! A slider takes part in a native form through `<input type="hidden">`s, one per thumb: a lone
 //! thumb is submitted under `name`, and a range under `name[]` once per thumb, lowest first — the
@@ -25,7 +31,8 @@ use crate::{
 use leptos::{context::Provider, ev, prelude::*, wasm_bindgen::JsCast};
 use leptos_node_ref::AnyNodeRef;
 use nocomponents_core::slider::{
-    clamp_and_step, fraction_to_value, nearest_thumb, value_to_percent,
+    clamp_and_step, fraction_to_value, key_direction, nearest_thumb, pointer_fraction, range_style,
+    thumb_style, value_to_percent,
 };
 use web_sys::{Element, HtmlElement};
 
@@ -36,6 +43,8 @@ pub struct SliderContext {
     pub max: Signal<f64>,
     pub step: Signal<f64>,
     pub orientation: Orientation,
+    /// Whether the track runs from its other end: right to left, or top to bottom.
+    pub inverted: Signal<bool>,
     pub disabled: Signal<bool>,
     /// What the surrounding [`crate::primitives::field`] hands a control: the id the label points
     /// at, which the first thumb wears, and the description and invalid state every thumb wears.
@@ -46,6 +55,16 @@ pub struct SliderContext {
 }
 
 impl SliderContext {
+    /// Whether the track is vertical.
+    pub fn vertical(&self) -> bool {
+        self.orientation == Orientation::Vertical
+    }
+
+    /// `data-inverted` for any part: `"true"` when inverted, and absent otherwise.
+    pub fn data_inverted(&self) -> Option<&'static str> {
+        self.inverted.get().then_some("true")
+    }
+
     /// Where a value sits along the track, 0.0 at `min` and 1.0 at `max`.
     pub fn percent(&self, value: f64) -> f64 {
         value_to_percent(value, self.min.get(), self.max.get())
@@ -102,21 +121,24 @@ impl SliderContext {
         let track = self.track_ref.get_untracked()?;
         let rect = track.dyn_ref::<Element>()?.get_bounding_client_rect();
 
-        let fraction = match self.orientation {
-            Orientation::Horizontal => {
-                if rect.width() <= 0.0 {
-                    return None;
-                }
-                (client_x - rect.left()) / rect.width()
-            }
-            // A vertical slider runs bottom-to-top.
-            Orientation::Vertical => {
-                if rect.height() <= 0.0 {
-                    return None;
-                }
-                1.0 - (client_y - rect.top()) / rect.height()
-            }
-        };
+        let vertical = self.vertical();
+        let fraction = if vertical {
+            pointer_fraction(
+                client_y,
+                rect.top(),
+                rect.height(),
+                true,
+                self.inverted.get_untracked(),
+            )
+        } else {
+            pointer_fraction(
+                client_x,
+                rect.left(),
+                rect.width(),
+                false,
+                self.inverted.get_untracked(),
+            )
+        }?;
 
         Some(fraction_to_value(fraction, self.min.get(), self.max.get()))
     }
@@ -138,6 +160,10 @@ pub fn SliderRoot(
     #[prop(into, default = 100.0.into())] max: Signal<f64>,
     #[prop(into, default = 1.0.into())] step: Signal<f64>,
     #[prop(optional)] orientation: Orientation,
+    /// Runs the track from its other end: a horizontal one from the right, a vertical one from
+    /// the top. The pointer, the thumbs, the range and the arrow keys along the axis follow.
+    #[prop(optional, into)]
+    inverted: Signal<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] class: Signal<String>,
     /// The id of the first thumb, which a `FieldLabel` points at. Inside a field one is minted.
@@ -177,6 +203,7 @@ pub fn SliderRoot(
         max,
         step,
         orientation,
+        inverted,
         disabled,
         field,
         active_thumb: RwSignal::new(None),
@@ -220,6 +247,7 @@ pub fn SliderRoot(
                 node_ref=root_ref
                 data-slot="slider"
                 data-orientation=orientation_str
+                data-inverted=move || context.data_inverted()
                 data-disabled=move || disabled.get().then_some("true")
                 on:pointerdown=start_drag
                 class=class
@@ -276,6 +304,7 @@ pub fn SliderTrackRoot(
             node_ref=ctx.track_ref
             data-slot="slider-track"
             data-orientation=ctx.orientation.as_str()
+            data-inverted=move || ctx.data_inverted()
             class=class
         >
             {children()}
@@ -302,16 +331,14 @@ pub fn SliderRangeRoot(#[prop(optional, into)] class: Signal<String>) -> impl In
         let start = ctx.percent(from) * 100.0;
         let length = (ctx.percent(to) * 100.0 - start).max(0.0);
 
-        match ctx.orientation {
-            Orientation::Horizontal => format!("left: {start}%; width: {length}%;"),
-            Orientation::Vertical => format!("bottom: {start}%; height: {length}%;"),
-        }
+        range_style(start, length, ctx.vertical(), ctx.inverted.get())
     };
 
     view! {
         <div
             data-slot="slider-range"
             data-orientation=ctx.orientation.as_str()
+            data-inverted=move || ctx.data_inverted()
             style=span
             class=class
         ></div>
@@ -333,11 +360,7 @@ pub fn SliderThumbRoot(
 
     let position = move || {
         let percent = ctx.percent(ctx.value_at(index)) * 100.0;
-        match ctx.orientation {
-            // Centres the thumb on its value rather than hanging it off the track's ends.
-            Orientation::Horizontal => format!("left: {percent}%; transform: translateX(-50%);"),
-            Orientation::Vertical => format!("bottom: {percent}%; transform: translateY(50%);"),
-        }
+        thumb_style(percent, ctx.vertical(), ctx.inverted.get())
     };
 
     let on_keydown = move |e: ev::KeyboardEvent| {
@@ -345,15 +368,14 @@ pub fn SliderThumbRoot(
             return;
         }
 
-        let handled = match e.key().as_str() {
-            "ArrowRight" | "ArrowUp" => {
-                ctx.step_thumb(index, 1.0);
-                true
-            }
-            "ArrowLeft" | "ArrowDown" => {
-                ctx.step_thumb(index, -1.0);
-                true
-            }
+        let key = e.key();
+        if let Some(direction) = key_direction(&key, ctx.vertical(), ctx.inverted.get_untracked()) {
+            ctx.step_thumb(index, direction);
+            e.prevent_default();
+            return;
+        }
+
+        let handled = match key.as_str() {
             "PageUp" => {
                 ctx.step_thumb(index, 10.0);
                 true
@@ -394,6 +416,7 @@ pub fn SliderThumbRoot(
             aria-invalid=move || ctx.field.invalid.get().then_some("true")
             data-slot="slider-thumb"
             data-orientation=ctx.orientation.as_str()
+            data-inverted=move || ctx.data_inverted()
             data-disabled=move || ctx.disabled.get().then_some("true")
             data-state=move || {
                 if ctx.active_thumb.get() == Some(index) { "dragging" } else { "idle" }

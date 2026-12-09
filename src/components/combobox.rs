@@ -1,10 +1,10 @@
 use crate::{
     cn,
     components::button::{Button, ButtonSize, ButtonVariant},
-    icons::{check::Check, chevron::ChevronDown},
+    icons::{check::Check, chevron::ChevronDown, minus::Minus},
     primitives::combobox::{
-        ComboboxContentRoot, ComboboxItemRoot, ComboboxPortalRoot, ComboboxRoot,
-        ComboboxTriggerRoot, use_combobox,
+        ComboboxContentRoot, ComboboxItemIndicatorRoot, ComboboxItemRoot, ComboboxPortalRoot,
+        ComboboxRoot, ComboboxTriggerRoot, use_combobox, use_combobox_selection,
     },
     utils::{controllable::forward, icon::IconSlot},
 };
@@ -26,6 +26,11 @@ pub fn Combobox(
     #[prop(default = None, into)] open: Option<RwSignal<bool>>,
     #[prop(optional)] default_open: bool,
     #[prop(optional, into)] on_open_change: Option<Callback<bool>>,
+    #[prop(optional)] multiple: bool,
+    #[prop(default = None, into)] values: Option<RwSignal<Vec<String>>>,
+    #[prop(optional, into)] default_values: Vec<String>,
+    #[prop(optional, into)] on_values_change: Option<Callback<Vec<String>>>,
+    #[prop(optional, into)] close_on_select: MaybeProp<bool>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let value = Some(value.unwrap_or_else(|| RwSignal::new(default_value)));
@@ -38,6 +43,11 @@ pub fn Combobox(
             value=value
             on_value_change=forward(on_value_change)
             display_value=display_value
+            multiple=multiple
+            values=values
+            default_values=default_values
+            on_values_change=forward(on_values_change)
+            close_on_select=close_on_select
             name=name
             form=form
             class=move || cn!("relative inline-block text-left", class.get())
@@ -95,9 +105,26 @@ pub fn ComboboxTrigger(
 pub fn ComboboxValue(
     #[prop(optional, into)] placeholder: Signal<String>,
     #[prop(optional, into)] class: Signal<String>,
+    #[prop(default = None, into)] summary: Option<Callback<Vec<String>, AnyView>>,
 ) -> impl IntoView {
     let ctx = use_combobox();
-    let chosen = Signal::derive(move || ctx.display_value.get().or_else(|| ctx.value.get()));
+    let selection = use_combobox_selection();
+    let chosen = Signal::derive(move || {
+        if selection.multiple {
+            let values = selection.values.get();
+            (!values.is_empty()).then(|| values.join(", "))
+        } else {
+            ctx.display_value.get().or_else(|| ctx.value.get())
+        }
+    });
+    let placeholder = move || {
+        let placeholder = placeholder.get();
+        if placeholder.is_empty() {
+            "Select…".to_string()
+        } else {
+            placeholder
+        }
+    };
 
     view! {
         <span
@@ -105,13 +132,11 @@ pub fn ComboboxValue(
             data-placeholder=move || chosen.get().is_none().then_some("")
             class=move || { cn!("truncate data-[placeholder]:text-muted-foreground", class.get()) }
         >
-            {move || {
-                chosen
-                    .get()
-                    .unwrap_or_else(|| {
-                        let placeholder = placeholder.get();
-                        if placeholder.is_empty() { "Select…".to_string() } else { placeholder }
-                    })
+            {move || match (summary, selection.multiple) {
+                (Some(summary), true) if chosen.get().is_some() => {
+                    Either::Left(summary.run(selection.values.get()))
+                }
+                _ => Either::Right(chosen.get().unwrap_or_else(placeholder)),
             }}
         </span>
     }
@@ -123,6 +148,7 @@ pub fn ComboboxContent(
     #[prop(optional, into)] align: Signal<Align>,
     #[prop(optional, into)] side_offset: Signal<SideOffset>,
     #[prop(into, default = true.into())] should_filter: Signal<bool>,
+    #[prop(into, default = true.into())] auto_focus: Signal<bool>,
     #[prop(optional, into)] class: Signal<String>,
     #[prop(default = None)] container: Option<AnyNodeRef>,
     children: ChildrenFn,
@@ -136,6 +162,7 @@ pub fn ComboboxContent(
                 align=align
                 side_offset=side_offset
                 should_filter=should_filter
+                auto_focus=auto_focus
                 class=move || {
                     cn!(
                         "flex max-h-[var(--nc-available-height,calc(100dvh-1rem))] flex-col overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none animation-duration-100 pointer-events-auto data-[state=closed]:pointer-events-none",
@@ -160,11 +187,16 @@ pub fn ComboboxItem(
     #[prop(optional, into)] on_select: Option<Callback<String>>,
     #[prop(into, default = true.into())] deselectable: Signal<bool>,
     #[prop(default = None, into)] selected: Option<Signal<bool>>,
-    #[prop(into, default = true.into())] close_on_select: Signal<bool>,
+    #[prop(optional, into)] indeterminate: Signal<bool>,
+    #[prop(optional, into)] close_on_select: MaybeProp<bool>,
     #[prop(optional, into)] class: Signal<String>,
     #[prop(optional, into)] icon: Option<ViewFn>,
+    #[prop(optional, into)] indeterminate_icon: Option<ViewFn>,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let icon = StoredValue::new(icon);
+    let indeterminate_icon = StoredValue::new(indeterminate_icon);
+
     view! {
         <ComboboxItemRoot
             value=value
@@ -174,6 +206,7 @@ pub fn ComboboxItem(
             on_select=forward(on_select)
             deselectable=deselectable
             selected=selected
+            indeterminate=indeterminate
             close_on_select=close_on_select
             class=move || {
                 cn!(
@@ -182,14 +215,20 @@ pub fn ComboboxItem(
                 )
             }
         >
-            <span class="absolute right-2 flex size-3.5 items-center justify-center">
+            <ComboboxItemIndicatorRoot class="group/combobox-indicator absolute right-2 flex size-3.5 items-center justify-center">
                 <IconSlot
-                    icon=icon.clone()
+                    icon=icon.get_value()
                     fallback=|| view! { <Check /> }
                     data_slot="combobox-item-indicator"
-                    class="hidden size-4 shrink-0 items-center justify-center group-data-[selected]/combobox-item:flex [&>svg]:size-full"
+                    class="hidden size-4 shrink-0 items-center justify-center group-data-[state=checked]/combobox-indicator:flex [&>svg]:size-full"
                 />
-            </span>
+                <IconSlot
+                    icon=indeterminate_icon.get_value()
+                    fallback=|| view! { <Minus /> }
+                    data_slot="combobox-item-indeterminate-indicator"
+                    class="hidden size-4 shrink-0 items-center justify-center group-data-[state=indeterminate]/combobox-indicator:flex [&>svg]:size-full"
+                />
+            </ComboboxItemIndicatorRoot>
             {children()}
         </ComboboxItemRoot>
     }

@@ -9,6 +9,13 @@
 //! Which slide is current is *derived*, never assumed: after any scroll — ours or the user's —
 //! the nearest slide to the start of the track wins. Nothing can drift out of step with what is
 //! actually on screen.
+//!
+//! How far Previous and Next move is [`CarouselStepSize`]: one slide, a page — the slides that
+//! fit in the track at once — or a fraction of the track. Whichever it is, the destination is
+//! always a slide start, or an end of the track, so a dense strip of cards never lands with one
+//! sliced in half. The two ends are published as [`CarouselContext::at_start`] and
+//! [`CarouselContext::at_end`], and as `data-at-start` / `data-at-end` attributes, so an edge fade
+//! or an arrow that only shows where there is somewhere to go is a selector rather than a signal.
 
 use crate::utils::types::Orientation;
 use leptos::{
@@ -40,14 +47,43 @@ pub struct CarouselContext {
     pub orientation: Signal<Orientation>,
     /// Whether moving past either end comes round the other side.
     pub wrap: Signal<bool>,
+    /// How far Previous, Next and the arrow keys move.
+    pub step: Signal<CarouselStepSize>,
+    /// Whether the track is scrolled to its start, to within a pixel. Also true when nothing
+    /// overflows, and before the first measurement.
+    pub at_start: RwSignal<bool>,
+    /// Whether the track is scrolled to its end, to within a pixel. Also true when nothing
+    /// overflows.
+    pub at_end: RwSignal<bool>,
+    /// Whether the slides are wider than the track at all. False means there is nowhere to
+    /// scroll, and both edges are reached at once.
+    pub overflowing: RwSignal<bool>,
     /// The scroll container.
     pub track_ref: AnyNodeRef,
+}
+
+/// How far one press of Previous or Next, or one arrow key, moves the track.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CarouselStepSize {
+    /// One slide.
+    #[default]
+    Item,
+    /// What is on screen: the first slide that is not fully visible becomes the first one, so a
+    /// strip showing four cards advances four and never leaves one cut in half.
+    Page,
+    /// This fraction of the track's length, landing on the nearest slide start. `Fraction(0.5)`
+    /// is half a page; a value that is not positive moves one slide.
+    Fraction(f64),
 }
 
 /// One read of the track's layout: see [`CarouselContext::measure`].
 struct Measurements {
     /// Where each slide sits relative to the start of the track, in pixels of scroll.
     offsets: Vec<f64>,
+    /// How long each slide is along the track.
+    sizes: Vec<f64>,
+    /// How much of the track is on screen: its client width, or its client height.
+    viewport: f64,
     /// Where the track is scrolled to now.
     scrolled: f64,
     /// The furthest it can be scrolled.
@@ -78,36 +114,39 @@ impl CarouselContext {
         let track = self.track_ref.get_untracked()?;
         let rect = track.get_bounding_client_rect();
 
-        let (start, scrolled, extent) = match self.orientation.get_untracked() {
+        let (start, scrolled, extent, viewport) = match self.orientation.get_untracked() {
             Orientation::Horizontal => (
                 rect.left(),
                 track.scroll_left() as f64,
                 (track.scroll_width() - track.client_width()) as f64,
+                track.client_width() as f64,
             ),
             Orientation::Vertical => (
                 rect.top(),
                 track.scroll_top() as f64,
                 (track.scroll_height() - track.client_height()) as f64,
+                track.client_height() as f64,
             ),
         };
 
-        let offsets = self
+        let (offsets, sizes) = self
             .items()
             .iter()
             .map(|item| {
                 let rect = item.get_bounding_client_rect();
-                let edge = match self.orientation.get_untracked() {
-                    Orientation::Horizontal => rect.left(),
-                    Orientation::Vertical => rect.top(),
-                };
-                edge - start + scrolled
+                match self.orientation.get_untracked() {
+                    Orientation::Horizontal => (rect.left() - start + scrolled, rect.width()),
+                    Orientation::Vertical => (rect.top() - start + scrolled, rect.height()),
+                }
             })
-            .collect();
+            .unzip();
 
         Some(Measurements {
             offsets,
+            sizes,
             scrolled,
-            extent,
+            extent: extent.max(0.0),
+            viewport,
         })
     }
 
@@ -138,6 +177,36 @@ impl CarouselContext {
         true
     }
 
+    fn scroll_px(&self, offset: f64) {
+        let Some(track) = self.track_ref.get_untracked() else {
+            return;
+        };
+
+        match self.orientation.get_untracked() {
+            Orientation::Horizontal => track.set_scroll_left(offset.round() as i32),
+            Orientation::Vertical => track.set_scroll_top(offset.round() as i32),
+        }
+    }
+
+    fn go(&self, m: &Measurements, stop: stride::Stop) {
+        match stop {
+            stride::Stop::Slide(index) => self.scroll_to(index),
+            stride::Stop::Start => self.scroll_px(0.0),
+            stride::Stop::End => self.scroll_px(m.extent),
+        }
+    }
+
+    fn layout<'a>(&self, m: &'a Measurements) -> stride::Layout<'a> {
+        stride::Layout {
+            offsets: &m.offsets,
+            sizes: &m.sizes,
+            scrolled: m.scrolled,
+            viewport: m.viewport,
+            extent: m.extent,
+            bound: self.bound_untracked(),
+        }
+    }
+
     fn nearest(m: &Measurements) -> usize {
         m.offsets
             .iter()
@@ -164,6 +233,18 @@ impl CarouselContext {
         let Some(m) = self.measure() else {
             return;
         };
+
+        let edges = stride::edges(m.scrolled, m.extent);
+        if self.at_start.get_untracked() != edges.start {
+            self.at_start.set(edges.start);
+        }
+        if self.at_end.get_untracked() != edges.end {
+            self.at_end.set(edges.end);
+        }
+        if self.overflowing.get_untracked() != edges.overflowing {
+            self.overflowing.set(edges.overflowing);
+        }
+
         if m.offsets.is_empty() {
             return;
         }
@@ -186,8 +267,14 @@ impl CarouselContext {
         }
     }
 
+    /// Whether Previous has anywhere to go. Stepping by slides counts slides; stepping by pages
+    /// asks the track, since the slide at its start is not the question once a step can land
+    /// between two.
     pub fn can_scroll_prev(&self) -> bool {
-        self.wrap.get() || self.index.get() > 0
+        if self.step.get() == CarouselStepSize::Item {
+            return self.wrap.get() || self.index.get() > 0;
+        }
+        self.wrap.get() || (self.overflowing.get() && !self.at_start.get())
     }
 
     /// The last slide the track can reach, or — until it has been measured — the last slide there
@@ -206,7 +293,10 @@ impl CarouselContext {
     }
 
     pub fn can_scroll_next(&self) -> bool {
-        self.wrap.get() || self.index.get() < self.bound()
+        if self.step.get() == CarouselStepSize::Item {
+            return self.wrap.get() || self.index.get() < self.bound();
+        }
+        self.wrap.get() || !self.at_end.get()
     }
 
     pub fn prev(&self) {
@@ -214,6 +304,22 @@ impl CarouselContext {
         if count == 0 {
             return;
         }
+
+        let step = self.step.get_untracked();
+        if step != CarouselStepSize::Item {
+            let Some(m) = self.measure() else {
+                return;
+            };
+            match stride::backward(&self.layout(&m), step) {
+                Some(stop) => self.go(&m, stop),
+                None if self.wrap.get_untracked() && m.extent > stride::EDGE => {
+                    self.go(&m, stride::Stop::End);
+                }
+                None => {}
+            }
+            return;
+        }
+
         let index = self.index.get_untracked();
 
         match (index, self.wrap.get_untracked()) {
@@ -229,6 +335,22 @@ impl CarouselContext {
         if self.count.get_untracked() == 0 {
             return;
         }
+
+        let step = self.step.get_untracked();
+        if step != CarouselStepSize::Item {
+            let Some(m) = self.measure() else {
+                return;
+            };
+            match stride::forward(&self.layout(&m), step) {
+                Some(stop) => self.go(&m, stop),
+                None if self.wrap.get_untracked() && m.extent > stride::EDGE => {
+                    self.go(&m, stride::Stop::Start);
+                }
+                None => {}
+            }
+            return;
+        }
+
         let index = self.index.get_untracked();
 
         if index < self.bound_untracked() {
@@ -260,6 +382,9 @@ pub fn CarouselRoot(
     /// Whether moving past either end comes round the other side.
     #[prop(optional, into)]
     wrap: Signal<bool>,
+    /// How far Previous, Next and the arrow keys move: a slide, a page, or a fraction of one.
+    #[prop(optional, into)]
+    step: Signal<CarouselStepSize>,
     /// The current slide, for a caller that wants to read it or jump elsewhere.
     #[prop(optional, into)]
     index: RwSignal<usize>,
@@ -275,6 +400,10 @@ pub fn CarouselRoot(
         last: RwSignal::new(None),
         orientation,
         wrap,
+        step,
+        at_start: RwSignal::new(true),
+        at_end: RwSignal::new(false),
+        overflowing: RwSignal::new(true),
         track_ref: AnyNodeRef::new(),
     };
 
@@ -298,6 +427,9 @@ pub fn CarouselRoot(
             <section
                 data-slot="carousel"
                 data-orientation=move || orientation.get().as_str()
+                data-at-start=move || ctx.at_start.get().then_some("")
+                data-at-end=move || ctx.at_end.get().then_some("")
+                data-overflowing=move || ctx.overflowing.get().then_some("")
                 role="region"
                 aria-roledescription="carousel"
                 aria-label=move || {
@@ -382,6 +514,9 @@ pub fn CarouselContentRoot(
             node_ref=ctx.track_ref
             data-slot="carousel-content"
             data-orientation=move || ctx.orientation.get().as_str()
+            data-at-start=move || ctx.at_start.get().then_some("")
+            data-at-end=move || ctx.at_end.get().then_some("")
+            data-overflowing=move || ctx.overflowing.get().then_some("")
             aria-live="polite"
             on:scroll=move |_| ctx.sync()
             class=class
@@ -460,5 +595,318 @@ pub fn CarouselButtonRoot(
         >
             {children()}
         </button>
+    }
+}
+
+/// The arithmetic behind stepping and the edges, on numbers rather than on the DOM so it can be
+/// tested without a browser.
+mod stride {
+    use super::CarouselStepSize;
+
+    /// How close to an end counts as being at it, in pixels: scroll positions are read as whole
+    /// numbers while layout is not, so an end is reached a fraction early about half the time.
+    pub const EDGE: f64 = 1.0;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Edges {
+        pub start: bool,
+        pub end: bool,
+        pub overflowing: bool,
+    }
+
+    pub fn edges(scrolled: f64, extent: f64) -> Edges {
+        let extent = extent.max(0.0);
+        Edges {
+            start: scrolled <= EDGE,
+            end: scrolled >= extent - EDGE,
+            overflowing: extent > EDGE,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Stop {
+        Slide(usize),
+        Start,
+        End,
+    }
+
+    pub struct Layout<'a> {
+        pub offsets: &'a [f64],
+        pub sizes: &'a [f64],
+        pub scrolled: f64,
+        pub viewport: f64,
+        pub extent: f64,
+        /// The last slide that can be brought to the start of the track.
+        pub bound: usize,
+    }
+
+    fn nearest(offsets: &[f64], at: f64) -> usize {
+        offsets
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - at)
+                    .abs()
+                    .partial_cmp(&(*b - at).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    fn fraction(step: CarouselStepSize) -> Option<f64> {
+        match step {
+            CarouselStepSize::Fraction(f) if f.is_finite() && f > 0.0 => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Where a step towards the end lands, or `None` when the track is already there. A step
+    /// always moves at least to the next slide start, and never past the last position the track
+    /// can reach: a target beyond `bound` is the end of the track itself.
+    pub fn forward(l: &Layout, step: CarouselStepSize) -> Option<Stop> {
+        if l.offsets.is_empty() || l.scrolled >= l.extent - EDGE {
+            return None;
+        }
+
+        let Some(ahead) = l.offsets.iter().position(|o| *o > l.scrolled + EDGE) else {
+            return Some(Stop::End);
+        };
+
+        let want = match step {
+            CarouselStepSize::Item => ahead,
+            CarouselStepSize::Page => {
+                let edge = l.scrolled + l.viewport + EDGE;
+                (0..l.offsets.len())
+                    .find(|&i| l.offsets[i] + l.sizes.get(i).copied().unwrap_or(0.0) > edge)
+                    .unwrap_or(l.offsets.len())
+            }
+            CarouselStepSize::Fraction(_) => match fraction(step) {
+                Some(f) => nearest(l.offsets, l.scrolled + f * l.viewport),
+                None => ahead,
+            },
+        }
+        .max(ahead);
+
+        Some(if want > l.bound {
+            Stop::End
+        } else {
+            Stop::Slide(want)
+        })
+    }
+
+    /// Where a step towards the start lands, or `None` when the track is already there.
+    pub fn backward(l: &Layout, step: CarouselStepSize) -> Option<Stop> {
+        if l.offsets.is_empty() || l.scrolled <= EDGE {
+            return None;
+        }
+
+        let Some(behind) = l.offsets.iter().rposition(|o| *o < l.scrolled - EDGE) else {
+            return Some(Stop::Start);
+        };
+
+        let want = match step {
+            CarouselStepSize::Item => behind,
+            CarouselStepSize::Page => l
+                .offsets
+                .iter()
+                .position(|o| *o >= l.scrolled - l.viewport - EDGE)
+                .unwrap_or(0),
+            CarouselStepSize::Fraction(_) => match fraction(step) {
+                Some(f) => nearest(l.offsets, l.scrolled - f * l.viewport),
+                None => behind,
+            },
+        }
+        .min(behind);
+
+        Some(Stop::Slide(want))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PAGE: CarouselStepSize = CarouselStepSize::Page;
+
+        fn strip(count: usize, size: f64, viewport: f64) -> (Vec<f64>, Vec<f64>, f64, usize) {
+            let offsets: Vec<f64> = (0..count).map(|i| i as f64 * size).collect();
+            let extent = (count as f64 * size - viewport).max(0.0);
+            let bound = offsets
+                .iter()
+                .rposition(|o| *o <= extent + EDGE)
+                .unwrap_or(0);
+            (offsets, vec![size; count], extent, bound)
+        }
+
+        fn layout<'a>(
+            s: &'a (Vec<f64>, Vec<f64>, f64, usize),
+            scrolled: f64,
+            viewport: f64,
+        ) -> Layout<'a> {
+            Layout {
+                offsets: &s.0,
+                sizes: &s.1,
+                scrolled,
+                viewport,
+                extent: s.2,
+                bound: s.3,
+            }
+        }
+
+        #[test]
+        fn edges_have_a_pixel_of_tolerance() {
+            let e = edges(0.0, 600.0);
+            assert!(e.start && !e.end && e.overflowing);
+            assert!(edges(1.0, 600.0).start);
+            assert!(!edges(2.0, 600.0).start);
+            assert!(edges(599.0, 600.0).end);
+            assert!(!edges(598.0, 600.0).end);
+        }
+
+        #[test]
+        fn nothing_to_scroll_is_both_edges_and_not_overflowing() {
+            let e = edges(0.0, 0.0);
+            assert!(e.start && e.end && !e.overflowing);
+            let e = edges(0.0, 0.5);
+            assert!(e.start && e.end && !e.overflowing);
+            assert!(edges(0.0, -3.0).end);
+        }
+
+        #[test]
+        fn a_page_advances_by_what_fits() {
+            let s = strip(12, 100.0, 400.0);
+            assert_eq!(forward(&layout(&s, 0.0, 400.0), PAGE), Some(Stop::Slide(4)));
+            assert_eq!(
+                forward(&layout(&s, 400.0, 400.0), PAGE),
+                Some(Stop::Slide(8))
+            );
+        }
+
+        #[test]
+        fn a_page_never_cuts_a_slide_in_half() {
+            let s = strip(12, 100.0, 450.0);
+            assert_eq!(forward(&layout(&s, 0.0, 450.0), PAGE), Some(Stop::Slide(4)));
+        }
+
+        #[test]
+        fn the_last_page_runs_to_the_end_of_the_track() {
+            let s = strip(10, 100.0, 400.0);
+            assert_eq!(forward(&layout(&s, 0.0, 400.0), PAGE), Some(Stop::Slide(4)));
+            assert_eq!(forward(&layout(&s, 400.0, 400.0), PAGE), Some(Stop::End));
+            assert_eq!(forward(&layout(&s, 600.0, 400.0), PAGE), None);
+            assert_eq!(forward(&layout(&s, 599.5, 400.0), PAGE), None);
+        }
+
+        #[test]
+        fn a_step_always_moves_at_least_one_slide() {
+            let s = strip(12, 100.0, 50.0);
+            assert_eq!(forward(&layout(&s, 0.0, 50.0), PAGE), Some(Stop::Slide(1)));
+            assert_eq!(
+                forward(&layout(&s, 0.0, 400.0), CarouselStepSize::Fraction(0.01)),
+                Some(Stop::Slide(1))
+            );
+        }
+
+        #[test]
+        fn a_page_back_mirrors_a_page_forward() {
+            let s = strip(10, 100.0, 400.0);
+            assert_eq!(
+                backward(&layout(&s, 600.0, 400.0), PAGE),
+                Some(Stop::Slide(2))
+            );
+            assert_eq!(
+                backward(&layout(&s, 200.0, 400.0), PAGE),
+                Some(Stop::Slide(0))
+            );
+            assert_eq!(backward(&layout(&s, 0.0, 400.0), PAGE), None);
+            assert_eq!(backward(&layout(&s, 0.8, 400.0), PAGE), None);
+        }
+
+        #[test]
+        fn a_fraction_snaps_to_the_nearest_slide() {
+            let s = strip(12, 100.0, 400.0);
+            let half = CarouselStepSize::Fraction(0.5);
+            assert_eq!(forward(&layout(&s, 0.0, 400.0), half), Some(Stop::Slide(2)));
+            assert_eq!(
+                backward(&layout(&s, 400.0, 400.0), half),
+                Some(Stop::Slide(2))
+            );
+            let uneven = CarouselStepSize::Fraction(0.6);
+            assert_eq!(
+                forward(&layout(&s, 0.0, 400.0), uneven),
+                Some(Stop::Slide(2))
+            );
+        }
+
+        #[test]
+        fn a_fraction_that_is_not_positive_is_one_slide() {
+            let s = strip(12, 100.0, 400.0);
+            for f in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+                assert_eq!(
+                    forward(&layout(&s, 0.0, 400.0), CarouselStepSize::Fraction(f)),
+                    Some(Stop::Slide(1))
+                );
+            }
+        }
+
+        #[test]
+        fn item_steps_one_slide_either_way() {
+            let s = strip(12, 100.0, 400.0);
+            let item = CarouselStepSize::Item;
+            assert_eq!(
+                forward(&layout(&s, 300.0, 400.0), item),
+                Some(Stop::Slide(4))
+            );
+            assert_eq!(
+                backward(&layout(&s, 300.0, 400.0), item),
+                Some(Stop::Slide(2))
+            );
+        }
+
+        #[test]
+        fn a_scroll_stopped_between_slides_still_makes_progress() {
+            let s = strip(12, 100.0, 400.0);
+            assert_eq!(
+                forward(&layout(&s, 330.0, 400.0), PAGE),
+                Some(Stop::Slide(7))
+            );
+            assert_eq!(
+                backward(&layout(&s, 330.0, 400.0), PAGE),
+                Some(Stop::Slide(0))
+            );
+            assert_eq!(
+                backward(&layout(&s, 30.0, 400.0), PAGE),
+                Some(Stop::Slide(0))
+            );
+        }
+
+        #[test]
+        fn a_gutter_before_the_first_slide_does_not_move_forward_on_a_step_back() {
+            let offsets = [20.0, 120.0, 220.0];
+            let sizes = [100.0; 3];
+            let l = Layout {
+                offsets: &offsets,
+                sizes: &sizes,
+                scrolled: 10.0,
+                viewport: 100.0,
+                extent: 200.0,
+                bound: 2,
+            };
+            assert_eq!(backward(&l, PAGE), Some(Stop::Start));
+        }
+
+        #[test]
+        fn no_slides_is_nowhere_to_go() {
+            let l = Layout {
+                offsets: &[],
+                sizes: &[],
+                scrolled: 0.0,
+                viewport: 100.0,
+                extent: 0.0,
+                bound: 0,
+            };
+            assert_eq!(forward(&l, PAGE), None);
+            assert_eq!(backward(&l, PAGE), None);
+        }
     }
 }

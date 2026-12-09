@@ -8,6 +8,14 @@
 //!
 //! Everything the list is made of — the input, the groups, the empty state — is the command
 //! palette's, and is used directly.
+//!
+//! One value is the default. `multiple` (or passing `values`) turns the root into a multi-select:
+//! the chosen values are a `Vec<String>` kept in a [`ComboboxSelection`], an item toggles its own
+//! membership, the layer stays open unless `close_on_select` says otherwise, and the listbox is
+//! marked `aria-multiselectable`. An item that is given `selected` still owns its own state, which
+//! is how a caller builds a selection model of their own, and `indeterminate` adds the third
+//! state a tri-state list needs. Every item says where it stands through
+//! [`ComboboxItemIndicatorRoot`], as `data-state="checked" | "unchecked" | "indeterminate"`.
 
 use crate::{
     primitives::{
@@ -25,14 +33,111 @@ use crate::{
     },
 };
 use floating_ui_leptos::{Placement, UseFloatingReturn, use_floating};
-use leptos::{either::Either, prelude::*, wasm_bindgen::JsCast};
+use leptos::{context::Provider, either::Either, prelude::*, wasm_bindgen::JsCast};
 use leptos_node_ref::AnyNodeRef;
-use web_sys::HtmlElement;
+use web_sys::{FocusOptions, HtmlElement};
 
 pub type ComboboxContext = FloatingContext;
 
 pub fn use_combobox() -> ComboboxContext {
     expect_context::<ComboboxContext>()
+}
+
+/// How many animation frames the search box is given to take focus after the list is up: about a
+/// quarter of a second at 60 Hz, which is longer than floating-ui and the shell's visibility lift
+/// have ever taken, on any engine, to settle.
+const FOCUS_FRAMES: u32 = 15;
+
+/// What a combobox holds beyond the single `value` of its [`ComboboxContext`], provided by
+/// [`ComboboxRoot`].
+#[derive(Copy, Clone)]
+pub struct ComboboxSelection {
+    /// Whether several items can be chosen at once.
+    pub multiple: bool,
+    /// The chosen values of a multi-select, in the order they were chosen. Unused otherwise.
+    pub values: RwSignal<Vec<String>>,
+    /// Whether choosing an item closes the layer when the item does not say: `true` for a single
+    /// choice, `false` for a multi-select unless the root was told otherwise.
+    pub close_on_select: Signal<bool>,
+}
+
+pub fn use_combobox_selection() -> ComboboxSelection {
+    expect_context::<ComboboxSelection>()
+}
+
+/// Where an item stands, written by [`ComboboxItemIndicatorRoot`] as `data-state`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ComboboxItemState {
+    #[default]
+    Unchecked,
+    Checked,
+    Indeterminate,
+}
+
+impl ComboboxItemState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchecked => "unchecked",
+            Self::Checked => "checked",
+            Self::Indeterminate => "indeterminate",
+        }
+    }
+}
+
+/// Provided by [`ComboboxItemRoot`] to what is inside it.
+#[derive(Copy, Clone)]
+pub struct ComboboxItemContext {
+    pub state: Signal<ComboboxItemState>,
+}
+
+pub fn use_combobox_item() -> ComboboxItemContext {
+    expect_context::<ComboboxItemContext>()
+}
+
+/// Puts focus in the list's search box and checks that it landed, trying again on each frame.
+///
+/// A `focus()` on an element that is not yet rendered visible does nothing and says nothing, and
+/// when that is differs by engine: the shell is `visibility: hidden` until floating-ui has
+/// measured it, the style that lifts it is applied by another effect, and WebKitGTK in particular
+/// gets there a frame or two after Blink. So the answer is read back from `document.activeElement`
+/// rather than assumed.
+///
+/// It gives up when the list closes, when focus is already somewhere inside it — the user got
+/// there first, and moving them would be the bug — and after [`FOCUS_FRAMES`]. The input is looked
+/// up on every attempt, so one that mounts after the content is found as well.
+fn settle_focus(ctx: ComboboxContext, frame: u32) {
+    request_animation_frame(move || {
+        if !ctx.is_open.get_untracked() {
+            return;
+        }
+
+        let landed = ctx
+            .content_ref
+            .get_untracked()
+            .and_then(|content| {
+                let active = document().active_element();
+                if content.contains(active.as_deref()) {
+                    return Some(true);
+                }
+
+                let input = content
+                    .query_selector("input")
+                    .ok()
+                    .flatten()?
+                    .dyn_into::<HtmlElement>()
+                    .ok()?;
+                let options = FocusOptions::new();
+                options.set_prevent_scroll(true);
+                let _ = input.focus_with_options(&options);
+
+                Some(input.is_same_node(document().active_element().as_deref()))
+            })
+            .unwrap_or(false);
+
+        if !landed && frame < FOCUS_FRAMES {
+            settle_focus(ctx, frame + 1);
+        }
+    });
 }
 
 #[component]
@@ -73,32 +178,82 @@ pub fn ComboboxRoot(
     /// Called with the new value whenever the list opens or closes, however that came about.
     #[prop(optional, into)]
     on_open_change: Option<Callback<bool>>,
+    /// Lets several items be chosen at once. Implied by `values`. The chosen values are then
+    /// `values`, not `value`, and the hidden input is one per value under the same `name`.
+    #[prop(optional)]
+    multiple: bool,
+    /// The chosen values of a multi-select, held by the caller. Omit it and the root keeps its own.
+    #[prop(default = None, into)]
+    values: Option<RwSignal<Vec<String>>>,
+    /// The values a multi-select starts with. Ignored when `values` is given.
+    #[prop(optional, into)]
+    default_values: Vec<String>,
+    /// Called with the new list whenever the chosen values change, however that came about.
+    #[prop(optional, into)]
+    on_values_change: Option<Callback<Vec<String>>>,
+    /// Whether choosing an item closes the layer, for every item that does not say. Unset, a single
+    /// choice closes it and a multi-select keeps it open.
+    #[prop(optional, into)]
+    close_on_select: MaybeProp<bool>,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let multiple = multiple || values.is_some();
     let ctx = FloatingContext {
         value: controllable(value, default_value, on_value_change),
         display_value,
         ..Default::default()
     };
+    let selection = ComboboxSelection {
+        multiple,
+        values: controllable(values, default_values, on_values_change),
+        close_on_select: Signal::derive(move || close_on_select.get().unwrap_or(!multiple)),
+    };
 
     view! {
-        <FloatingRoot
-            class=class
-            context=ctx
-            open=open
-            default_open=default_open
-            on_open_change=forward(on_open_change)
-            trigger_aria=TriggerAria::Popup("listbox")
-            arrow_open=ArrowOpen::Open
-        >
-            {children()}
-            <input
-                type="hidden"
-                name=move || non_empty(name)
-                form=move || non_empty(form)
-                value=move || ctx.value.get().unwrap_or_default()
-            />
-        </FloatingRoot>
+        <Provider value=selection>
+            <FloatingRoot
+                class=class
+                context=ctx
+                open=open
+                default_open=default_open
+                on_open_change=forward(on_open_change)
+                trigger_aria=TriggerAria::Popup("listbox")
+                arrow_open=ArrowOpen::Open
+            >
+                {children()}
+                {if multiple {
+                    Either::Left(
+                        view! {
+                            <For
+                                each=move || selection.values.get()
+                                key=|value| value.clone()
+                                children=move |value| {
+                                    view! {
+                                        <input
+                                            type="hidden"
+                                            name=move || non_empty(name)
+                                            form=move || non_empty(form)
+                                            value=value
+                                        />
+                                    }
+                                }
+                            />
+                        },
+                    )
+                } else {
+                    Either::Right(
+                        view! {
+                            <input
+                                type="hidden"
+                                name=move || non_empty(name)
+                                form=move || non_empty(form)
+                                value=move || ctx.value.get().unwrap_or_default()
+                            />
+                        },
+                    )
+                }}
+            </FloatingRoot>
+        </Provider>
     }
 }
 
@@ -158,10 +313,15 @@ pub fn ComboboxContentRoot(
     /// Off when the list arrives already narrowed; forwarded to the command root.
     #[prop(into, default = true.into())]
     should_filter: Signal<bool>,
+    /// Whether the search box takes focus when the list opens. Turn it off for a list that should
+    /// leave focus where it was, as a touch keyboard that must not pop up does.
+    #[prop(into, default = true.into())]
+    auto_focus: Signal<bool>,
     #[prop(optional, into)] class: Signal<String>,
     children: Children,
 ) -> impl IntoView {
     let ctx = use_combobox();
+    let selection = use_combobox_selection();
     let floating_ref = ctx.content_ref;
 
     let UseFloatingReturn {
@@ -176,25 +336,31 @@ pub fn ComboboxContentRoot(
     );
 
     // The search box takes focus as soon as the list is up: a combobox that opens and leaves the
-    // caret behind is a listbox with extra steps.
-    Effect::new(move |focused: Option<bool>| {
-        if focused == Some(true) || !ctx.is_open.get() || !is_positioned.get() {
-            return focused.unwrap_or(false);
+    // caret behind is a listbox with extra steps. `settle_focus` keeps at it until it lands.
+    Effect::new(move |was_ready: Option<bool>| {
+        let ready = ctx.is_open.get() && is_positioned.get() && auto_focus.get();
+
+        if ready && was_ready != Some(true) {
+            settle_focus(ctx, 0);
         }
 
-        // Deferred a frame on purpose: the shell is `visibility: hidden` until floating-ui has
-        // measured it, the style binding that lifts that is another effect in this same tick, and
-        // `focus()` on a hidden element silently does nothing.
-        request_animation_frame(move || {
-            if let Some(content) = floating_ref.get_untracked()
-                && let Ok(Some(input)) = content.query_selector("input")
-                && let Ok(input) = input.dyn_into::<HtmlElement>()
-            {
-                let _ = input.focus();
-            }
-        });
+        ready
+    });
 
-        true
+    // `aria-multiselectable` belongs to the listbox, which is the command list inside and not
+    // something this part renders, so it is written onto the node once the content is mounted.
+    Effect::new(move |_| {
+        let Some(content) = floating_ref.get() else {
+            return;
+        };
+
+        if let Ok(Some(list)) = content.query_selector("[role=listbox]") {
+            if selection.multiple {
+                let _ = list.set_attribute("aria-multiselectable", "true");
+            } else {
+                let _ = list.remove_attribute("aria-multiselectable");
+            }
+        }
     });
 
     view! {
@@ -266,27 +432,56 @@ pub fn ComboboxItemRoot(
     /// else.
     #[prop(default = None, into)]
     selected: Option<Signal<bool>>,
-    /// Whether choosing an item closes the layer. False for a list several things are picked
-    /// from, where closing after the first is the bug.
-    #[prop(into, default = true.into())]
-    close_on_select: Signal<bool>,
+    /// Shows "some, not all" in place of `selected`, for a tri-state list such as a group heading
+    /// over items that are only partly chosen: `data-state="indeterminate"` on the indicator.
+    /// Pair it with `selected`, so the caller is the one who decides what a click does.
+    #[prop(optional, into)]
+    indeterminate: Signal<bool>,
+    /// Whether choosing this item closes the layer, over what the root says. Unset, it follows the
+    /// root: closed for a single choice, open for a multi-select.
+    #[prop(optional, into)]
+    close_on_select: MaybeProp<bool>,
     #[prop(optional, into)] class: Signal<String>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let ctx = use_combobox();
+    let selection = use_combobox_selection();
 
     let item_value = StoredValue::new(value.clone());
 
-    let is_selected = Signal::derive(move || match selected {
-        Some(selected) => selected.get(),
-        None => {
-            item_value.with_value(|value| ctx.value.with(|chosen| chosen.as_deref() == Some(value)))
+    let state = Signal::derive(move || {
+        if indeterminate.get() {
+            return ComboboxItemState::Indeterminate;
+        }
+
+        let chosen = match selected {
+            Some(selected) => selected.get(),
+            None if selection.multiple => item_value
+                .with_value(|value| selection.values.with(|values| values.contains(value))),
+            None => item_value
+                .with_value(|value| ctx.value.with(|chosen| chosen.as_deref() == Some(value))),
+        };
+
+        if chosen {
+            ComboboxItemState::Checked
+        } else {
+            ComboboxItemState::Unchecked
         }
     });
+    let is_selected = Signal::derive(move || state.get() == ComboboxItemState::Checked);
 
     let select = Callback::new(move |value: String| {
         if selected.is_none() {
-            if deselectable.get_untracked() && is_selected.get_untracked() {
+            if selection.multiple {
+                selection.values.update(|values| {
+                    match values.iter().position(|chosen| *chosen == value) {
+                        Some(index) => {
+                            values.remove(index);
+                        }
+                        None => values.push(value.clone()),
+                    }
+                });
+            } else if deselectable.get_untracked() && is_selected.get_untracked() {
                 ctx.value.set(None);
                 ctx.display_value.set(None);
             } else {
@@ -300,7 +495,10 @@ pub fn ComboboxItemRoot(
             }
         }
 
-        if close_on_select.get_untracked() {
+        if close_on_select
+            .get_untracked()
+            .unwrap_or_else(|| selection.close_on_select.get_untracked())
+        {
             ctx.close();
         }
 
@@ -310,15 +508,41 @@ pub fn ComboboxItemRoot(
     });
 
     view! {
-        <CommandItemRoot
-            value=value
-            keywords=keywords
-            disabled=disabled
-            selected=is_selected
-            on_select=select
+        <Provider value=ComboboxItemContext { state }>
+            <CommandItemRoot
+                value=value
+                keywords=keywords
+                disabled=disabled
+                selected=is_selected
+                on_select=select
+                on:mousedown=|e: leptos::ev::MouseEvent| e.prevent_default()
+                class=class
+            >
+                {children()}
+            </CommandItemRoot>
+        </Provider>
+    }
+}
+
+/// The mark an item wears when it is chosen: a span that is always rendered and says where the
+/// item stands in `data-state` (`checked`, `unchecked`, `indeterminate`), so a stylesheet decides
+/// what is visible. Put the glyph for each state inside and show it from that attribute. Inside a
+/// [`ComboboxItemRoot`] only.
+#[component]
+pub fn ComboboxItemIndicatorRoot(
+    #[prop(optional, into)] class: Signal<String>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    let item = use_combobox_item();
+
+    view! {
+        <span
+            data-slot="combobox-item-indicator-root"
+            aria-hidden="true"
+            data-state=move || item.state.get().as_str()
             class=class
         >
-            {children()}
-        </CommandItemRoot>
+            {children.map(|children| children())}
+        </span>
     }
 }

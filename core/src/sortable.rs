@@ -1,5 +1,6 @@
 //! Pure sortable-list reorder arithmetic, preview offsets, and announcement formatting.
 
+pub mod grid;
 pub mod window;
 
 /// How far, in pixels, the pointer has to travel before a press becomes a drag. Below it the press

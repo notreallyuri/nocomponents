@@ -8,7 +8,7 @@ use crate::{
 use leptos::prelude::*;
 use nocomponents::{
     components::carousel::{
-        Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious,
+        Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, CarouselStepSize,
     },
     utils::types::Orientation,
 };
@@ -36,6 +36,32 @@ const VERTICAL: &str = r#"<Carousel orientation=Orientation::Vertical wrap=true 
     <CarouselNext />
 </Carousel>"#;
 
+const STRIP: &str = r#"<Carousel step=CarouselStepSize::Page class="mx-auto w-full max-w-2xl">
+    <CarouselContent class="-ml-3">
+        <CarouselItem class="basis-1/3 pl-3 sm:basis-1/4 md:basis-1/5">…</CarouselItem>
+    </CarouselContent>
+
+    // The edges are attributes on the carousel, so a fade is a class on a sibling.
+    <div class="pointer-events-none absolute inset-y-0 left-0 w-10 bg-linear-to-r from-background to-transparent transition-opacity group-data-at-start/carousel:opacity-0" />
+    <div class="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-l from-background to-transparent transition-opacity group-data-at-end/carousel:opacity-0" />
+
+    // An arrow that shows on hover, and not at all where there is nowhere to go.
+    <CarouselPrevious class="left-2 opacity-0 group-hover/carousel:opacity-100 focus-visible:opacity-100 group-data-at-start/carousel:invisible" />
+    <CarouselNext class="right-2 opacity-0 group-hover/carousel:opacity-100 focus-visible:opacity-100 group-data-at-end/carousel:invisible" />
+</Carousel>"#;
+
+const EDGES: &str = r#"// On the carousel and on its content, present or absent:
+//   data-at-start    scrolled to the start, to within a pixel
+//   data-at-end      scrolled to the end
+//   data-overflowing the slides are wider than the track (absent: nothing to scroll,
+//                    and both edges are reached at once)
+//
+// And as signals on the context, for logic rather than styling:
+let ctx = use_carousel();
+ctx.at_start.get();
+ctx.at_end.get();
+ctx.overflowing.get();"#;
+
 const CONTROLLED: &str = r#"{
     let index = RwSignal::new(0);
 
@@ -48,7 +74,7 @@ const CONTROLLED: &str = r#"{
 const API: &[ApiEntry] = &[
     ApiEntry {
         name: "Carousel",
-        description: "The carousel. Owns which slide is current and binds the arrow keys, so it can be driven without reaching for the buttons.",
+        description: "The carousel. Owns which slide is current and binds the arrow keys, so it can be driven without reaching for the buttons. Writes `data-at-start`, `data-at-end` and `data-overflowing` while mounted, and is the `group/carousel` that descendants can style against.",
         props: &[
             Prop {
                 name: "orientation",
@@ -61,6 +87,12 @@ const API: &[ApiEntry] = &[
                 ty: "Signal<bool>",
                 default: "false",
                 description: "Whether moving past either end comes round the other side. Named `wrap` because `loop` is a Rust keyword.",
+            },
+            Prop {
+                name: "step",
+                ty: "Signal<CarouselStepSize>",
+                default: "Item",
+                description: "How far Previous, Next and the arrow keys move. `Item` is one slide; `Page` is what is on screen, so the first slide that is not fully visible becomes the first and a dense strip never leaves a card cut in half; `Fraction(f)` is `f` of the track's length, landing on the nearest slide start. Every step is at least one slide and stops at the ends, which Next and Previous then disable on (or wrap, with `wrap`).",
             },
             Prop {
                 name: "index",
@@ -90,7 +122,7 @@ const API: &[ApiEntry] = &[
     },
     ApiEntry {
         name: "CarouselContent",
-        description: "The track: a real scroll container with snap points, which is why a trackpad and a touch drag work without any code. Moving to a slide is a scroll, animated by `scroll-smooth`.",
+        description: "The track: a real scroll container with snap points, which is why a trackpad and a touch drag work without any code. Moving to a slide is a scroll, animated by `scroll-smooth`. Carries the same `data-at-start`, `data-at-end` and `data-overflowing` as the carousel.",
         props: &[
             Prop {
                 name: "class",
@@ -126,7 +158,7 @@ const API: &[ApiEntry] = &[
     },
     ApiEntry {
         name: "CarouselPrevious",
-        description: "Steps back one slide. Disabled at the first slide unless the carousel wraps.",
+        description: "Steps back by the carousel's `step`: one slide by default. Disabled at the start unless the carousel wraps.",
         props: &[
             Prop {
                 name: "class",
@@ -150,7 +182,7 @@ const API: &[ApiEntry] = &[
     },
     ApiEntry {
         name: "CarouselNext",
-        description: "Steps forward one slide. Disabled at the last slide unless the carousel wraps.",
+        description: "Steps forward by the carousel's `step`: one slide by default. Disabled at the end unless the carousel wraps.",
         props: &[
             Prop {
                 name: "class",
@@ -172,6 +204,48 @@ const API: &[ApiEntry] = &[
             },
         ],
     },
+    ApiEntry {
+        name: "CarouselContext",
+        description: "What `use_carousel()` returns inside a `CarouselRoot`, for a part of your own that needs the position. Everything is a signal or a method on one `Copy` handle.",
+        props: &[
+            Prop {
+                name: "at_start",
+                ty: "RwSignal<bool>",
+                default: "true",
+                description: "Scrolled to the start of the track, to within a pixel. True too when nothing overflows, and before the first measurement.",
+            },
+            Prop {
+                name: "at_end",
+                ty: "RwSignal<bool>",
+                default: "false",
+                description: "Scrolled to the end, to within a pixel. True too when nothing overflows. Refreshed on every scroll and whenever the track or its slides change size.",
+            },
+            Prop {
+                name: "overflowing",
+                ty: "RwSignal<bool>",
+                default: "true",
+                description: "Whether the slides are wider than the track at all. False means both edges are reached at once, and there is nothing to step through.",
+            },
+            Prop {
+                name: "step",
+                ty: "Signal<CarouselStepSize>",
+                default: "Item",
+                description: "The root's `step`.",
+            },
+            Prop {
+                name: "index / count / last",
+                ty: "RwSignal<usize> / RwSignal<usize> / RwSignal<Option<usize>>",
+                default: "",
+                description: "The slide at the start, how many there are, and the last one the track can bring to its start (`None` until measured).",
+            },
+            Prop {
+                name: "prev() / next() / scroll_to(i)",
+                ty: "fn",
+                default: "",
+                description: "Step by the carousel's `step`, or go to a slide. `can_scroll_prev()` and `can_scroll_next()` are what the buttons disable on.",
+            },
+        ],
+    },
 ];
 
 #[component]
@@ -179,6 +253,16 @@ fn Slide(label: String) -> impl IntoView {
     view! {
         <div class="flex h-40 items-center justify-center rounded-lg border bg-muted text-3xl font-semibold">
             {label}
+        </div>
+    }
+}
+
+#[component]
+fn Card(n: usize) -> impl IntoView {
+    view! {
+        <div class="flex h-28 flex-col justify-between rounded-lg border bg-card p-3 text-card-foreground">
+            <span class="text-xs text-muted-foreground">"Card"</span>
+            <span class="text-2xl font-semibold">{n}</span>
         </div>
     }
 }
@@ -264,6 +348,46 @@ pub fn Page() -> impl IntoView {
                             <CarouselNext />
                         </Carousel>
                     </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Card strip"
+                    description="A dense row of cards, stepped a page at a time: Next brings the first card that is not fully visible to the start, so nothing is skipped and nothing is left cut in half. The track publishes its edges as attributes, which is all the fades and the hover-only arrows are — no signal is read."
+                    code=STRIP
+                >
+                    <div class="flex justify-center">
+                        <Carousel
+                            step=CarouselStepSize::Page
+                            label="Card strip"
+                            class="w-full max-w-2xl"
+                        >
+                            <CarouselContent class="-ml-3">
+                                {(1..=14)
+                                    .map(|n| {
+                                        view! {
+                                            <CarouselItem class="basis-1/3 pl-3 sm:basis-1/4 md:basis-1/5">
+                                                <Card n=n />
+                                            </CarouselItem>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </CarouselContent>
+                            <div class="pointer-events-none absolute inset-y-0 left-0 w-10 bg-linear-to-r from-background to-transparent transition-opacity group-data-at-start/carousel:opacity-0" />
+                            <div class="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-l from-background to-transparent transition-opacity group-data-at-end/carousel:opacity-0" />
+                            <CarouselPrevious class="left-2 opacity-0 transition-opacity group-hover/carousel:opacity-100 focus-visible:opacity-100 group-data-at-start/carousel:invisible" />
+                            <CarouselNext class="right-2 opacity-0 transition-opacity group-hover/carousel:opacity-100 focus-visible:opacity-100 group-data-at-end/carousel:invisible" />
+                        </Carousel>
+                    </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Scroll edges"
+                    description="Whether the track is at either end is on the carousel as `data-at-start` and `data-at-end`, within a pixel, and `data-overflowing` is absent when the slides all fit. They are present-or-absent, so Tailwind's `data-at-start:` and `group-data-at-end/carousel:` read them directly."
+                    code=EDGES
+                >
+                    <p class="text-center text-sm text-muted-foreground">
+                        "The same attributes live on the content, for a style that belongs to the track itself."
+                    </p>
                 </DemoSection>
 
                 <DemoSection

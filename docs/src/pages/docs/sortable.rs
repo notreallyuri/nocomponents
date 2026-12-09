@@ -121,6 +121,30 @@ const SCROLLING: &str = r#"let selected = RwSignal::new(HashSet::<String>::new()
     </For>
 </Sortable>"#;
 
+const GRID: &str = r#"let selected = RwSignal::new(HashSet::<String>::new());
+
+// The columns are the grid's own business: nothing tells the list how many there are.
+<Sortable
+    label="Moodboard"
+    grid=true
+    class="grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]"
+    selected=selected
+    on_move=on_move
+>
+    <For each=move || items.get() key=|item| item.clone() let:item>
+        <SortableItem value=item.clone() label=item.clone() class="aspect-4/3 items-start">
+            <SortableHandle />
+            <Checkbox on_checked_change={
+                let item = item.clone();
+                move |on| selected.update(|set| {
+                    if on { set.insert(item.clone()); } else { set.remove(&item); }
+                })
+            } />
+            <span>{item.clone()}</span>
+        </SortableItem>
+    </For>
+</Sortable>"#;
+
 const PLAIN: &str = r#"<Sortable label="Pinned" on_move=on_move class="gap-0.5">
     <For each=move || items.get() key=|item| item.clone() let:item>
         <SortableItem
@@ -196,7 +220,13 @@ const API: &[ApiEntry] = &[
                 name: "orientation",
                 ty: "Signal<Orientation>",
                 default: "Vertical",
-                description: "Which way the list runs: which arrow keys move an item, which way it scrolls. One axis only — a list, not a grid.",
+                description: "Which way the list runs: which arrow keys move an item, which way it scrolls. One axis; for two, turn on grid.",
+            },
+            Prop {
+                name: "grid",
+                ty: "Signal<bool>",
+                default: "false",
+                description: "Lay the list out in two dimensions: the items are the cells of a CSS grid that may wrap (give the list grid-cols-[repeat(auto-fill,minmax(15rem,1fr))], or any columns), and the order is their reading order. Nothing else in the contract changes: on_move, apply_move and block drag are the same. A drop lands in the cell under the held item's middle, or the nearest cell in its row over a gap or past the end; the items it passes slide into the slots they will occupy, across the end of a row. Left and Right move a picked-up item one step through the list, Up and Down to the cell nearest across in the row above or below, Home and End to the ends. Both axes scroll while an item is held near an edge. Sets data-layout=\"grid\" on the root; orientation is not consulted.",
             },
             Prop {
                 name: "disabled",
@@ -526,6 +556,15 @@ pub fn Page() -> impl IntoView {
     };
     let queue_selected = RwSignal::new(HashSet::<String>::new());
 
+    let board = steps(&[
+        "Linen", "Moss", "Clay", "Dune", "Slate", "Ochre", "Fern", "Ink", "Pearl", "Rust", "Sage",
+        "Coal", "Rose", "Sand",
+    ]);
+    let board_selected = RwSignal::new(HashSet::<String>::new());
+    let board_move = move |moved: SortableMove| {
+        board.update(|board| apply_move(board, &moved, |item| item.clone()));
+    };
+
     let pinned = steps(&["Inbox", "Drafts", "Sent", "Archive"]);
     let pinned_move = move |moved: SortableMove| {
         pinned.update(|pinned| apply_move(pinned, &moved, |item| item.clone()));
@@ -646,6 +685,46 @@ pub fn Page() -> impl IntoView {
                                         let item = item.clone();
                                         move |on| {
                                             crates_selected
+                                                .update(|set| {
+                                                    if on {
+                                                        set.insert(item.clone());
+                                                    } else {
+                                                        set.remove(&item);
+                                                    }
+                                                })
+                                        }
+                                    } />
+                                    <span>{item.clone()}</span>
+                                </SortableItem>
+                            </For>
+                        </Sortable>
+                    </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Grid"
+                    description="grid turns the list into a two-dimensional one. The columns are the CSS grid's own, here repeat(auto-fill, minmax(9rem, 1fr)), so they change as the page is resized and nothing tells the list how many there are: every item's box is measured when it is picked up, and the drop is the cell under the held item. The items it passes slide to the slot they will take, across the end of a row to the start of the next. The keyboard picks up with Space or Enter, then Left and Right step through the list, Up and Down go to the row above or below, Home and End jump, Space or Enter drops and Escape puts it back. Ticked items move as one block, as in a list. Hold an item near an edge of a scrolling grid and it scrolls, on both axes."
+                    code=GRID
+                >
+                    <div class="w-full">
+                        <Sortable
+                            label="Moodboard"
+                            grid=true
+                            class="grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]"
+                            selected=board_selected
+                            on_move=board_move
+                        >
+                            <For each=move || board.get() key=|item| item.clone() let:item>
+                                <SortableItem
+                                    value=item.clone()
+                                    label=item.clone()
+                                    class="aspect-4/3 items-start"
+                                >
+                                    <SortableHandle />
+                                    <Checkbox on_checked_change={
+                                        let item = item.clone();
+                                        move |on| {
+                                            board_selected
                                                 .update(|set| {
                                                     if on {
                                                         set.insert(item.clone());

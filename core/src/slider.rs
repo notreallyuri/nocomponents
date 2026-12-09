@@ -40,6 +40,78 @@ pub fn fraction_to_value(fraction: f64, min: f64, max: f64) -> f64 {
     min + fraction.clamp(0.0, 1.0) * (max - min)
 }
 
+/// Where a pointer sits along the track, as `0.0` at the track's `min` end and `1.0` at its `max`
+/// end, clamped to `[0.0, 1.0]`. `pos` and `start` are client coordinates on the track's axis and
+/// `size` its length along it. `None` when the track has no length to measure against.
+///
+/// A horizontal track runs left to right and a vertical one bottom to top; `inverted` flips
+/// either: right to left, top to bottom.
+pub fn pointer_fraction(
+    pos: f64,
+    start: f64,
+    size: f64,
+    vertical: bool,
+    inverted: bool,
+) -> Option<f64> {
+    if size.is_nan() || size <= 0.0 {
+        return None;
+    }
+    let along = (pos - start) / size;
+    let fraction = if vertical != inverted {
+        1.0 - along
+    } else {
+        along
+    };
+    Some(fraction.clamp(0.0, 1.0))
+}
+
+/// Which way an arrow key moves the value: `1.0` up, `-1.0` down, `None` for any other key.
+///
+/// The arrow along the track's axis is the one `inverted` flips, and the one across it keeps its
+/// meaning, as in WAI-ARIA and Radix: horizontally `ArrowRight` raises the value and `ArrowLeft`
+/// lowers it, until `inverted` swaps them; vertically `ArrowUp` raises and `ArrowDown` lowers,
+/// until `inverted` swaps those. `PageUp`, `PageDown`, `Home` and `End` are about the value, not
+/// the geometry, and are not handled here.
+pub fn key_direction(key: &str, vertical: bool, inverted: bool) -> Option<f64> {
+    let flip = |along_axis: bool| if along_axis && inverted { -1.0 } else { 1.0 };
+    match key {
+        "ArrowRight" => Some(flip(!vertical)),
+        "ArrowLeft" => Some(-flip(!vertical)),
+        "ArrowUp" => Some(flip(vertical)),
+        "ArrowDown" => Some(-flip(vertical)),
+        _ => None,
+    }
+}
+
+/// The edge a track's `min` end sits on, which is what inline positioning is measured from.
+pub fn start_edge(vertical: bool, inverted: bool) -> &'static str {
+    match (vertical, inverted) {
+        (false, false) => "left",
+        (false, true) => "right",
+        (true, false) => "bottom",
+        (true, true) => "top",
+    }
+}
+
+/// The inline style of the filled stretch: `start` and `length` are percentages of the track.
+pub fn range_style(start: f64, length: f64, vertical: bool, inverted: bool) -> String {
+    let edge = start_edge(vertical, inverted);
+    let extent = if vertical { "height" } else { "width" };
+    format!("{edge}: {start}%; {extent}: {length}%;")
+}
+
+/// The inline style of a thumb sitting `percent` along the track, centred on that point rather
+/// than hung off it.
+pub fn thumb_style(percent: f64, vertical: bool, inverted: bool) -> String {
+    let edge = start_edge(vertical, inverted);
+    let (axis, shift) = if vertical {
+        ("Y", if inverted { "-50%" } else { "50%" })
+    } else {
+        ("X", if inverted { "50%" } else { "-50%" })
+    };
+    format!("{edge}: {percent}%; transform: translate{axis}({shift});")
+}
+
 /// The thumb index closest to `target`. Ties go to the lower-indexed thumb.
 pub fn nearest_thumb(values: &[f64], target: f64) -> usize {
     let mut best = 0;
@@ -199,6 +271,167 @@ mod tests {
         assert_eq!(value_to_percent(0.0, 10.0, 10.0), 0.0);
         assert_eq!(fraction_to_value(0.25, 20.0, 60.0), 30.0);
         assert_eq!(fraction_to_value(2.0, 0.0, 100.0), 100.0);
+    }
+
+    #[test]
+    fn pointer_fraction_covers_every_orientation_and_inversion() {
+        // A 200px track starting at 100: the pointer a quarter of the way along it is at 150.
+        assert_eq!(
+            pointer_fraction(150.0, 100.0, 200.0, false, false),
+            Some(0.25)
+        );
+        assert_eq!(
+            pointer_fraction(150.0, 100.0, 200.0, false, true),
+            Some(0.75)
+        );
+        assert_eq!(
+            pointer_fraction(150.0, 100.0, 200.0, true, false),
+            Some(0.75)
+        );
+        assert_eq!(
+            pointer_fraction(150.0, 100.0, 200.0, true, true),
+            Some(0.25)
+        );
+    }
+
+    #[test]
+    fn pointer_fraction_hits_the_ends_exactly() {
+        assert_eq!(
+            pointer_fraction(100.0, 100.0, 200.0, false, false),
+            Some(0.0)
+        );
+        assert_eq!(
+            pointer_fraction(300.0, 100.0, 200.0, false, false),
+            Some(1.0)
+        );
+        assert_eq!(
+            pointer_fraction(100.0, 100.0, 200.0, true, false),
+            Some(1.0)
+        );
+        assert_eq!(
+            pointer_fraction(300.0, 100.0, 200.0, true, false),
+            Some(0.0)
+        );
+        assert_eq!(pointer_fraction(100.0, 100.0, 200.0, true, true), Some(0.0));
+        assert_eq!(
+            pointer_fraction(300.0, 100.0, 200.0, false, true),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn pointer_fraction_clamps_a_pointer_off_the_track() {
+        for vertical in [false, true] {
+            for inverted in [false, true] {
+                let before = pointer_fraction(-500.0, 100.0, 200.0, vertical, inverted).unwrap();
+                let after = pointer_fraction(900.0, 100.0, 200.0, vertical, inverted).unwrap();
+                assert!((0.0..=1.0).contains(&before) && (0.0..=1.0).contains(&after));
+                assert_eq!(before + after, 1.0);
+            }
+        }
+        assert_eq!(
+            pointer_fraction(-500.0, 100.0, 200.0, false, false),
+            Some(0.0)
+        );
+        assert_eq!(pointer_fraction(900.0, 100.0, 200.0, true, true), Some(1.0));
+    }
+
+    #[test]
+    fn pointer_fraction_needs_a_track_with_length() {
+        assert_eq!(pointer_fraction(10.0, 0.0, 0.0, false, false), None);
+        assert_eq!(pointer_fraction(10.0, 0.0, -4.0, true, true), None);
+        assert_eq!(pointer_fraction(10.0, 0.0, f64::NAN, false, false), None);
+    }
+
+    #[test]
+    fn inverted_pointer_fraction_is_the_mirror_of_the_plain_one() {
+        for vertical in [false, true] {
+            for pos in [100.0, 137.0, 200.0, 263.0, 300.0] {
+                let plain = pointer_fraction(pos, 100.0, 200.0, vertical, false).unwrap();
+                let flipped = pointer_fraction(pos, 100.0, 200.0, vertical, true).unwrap();
+                assert!((plain + flipped - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn key_direction_keeps_the_plain_slider_as_it_was() {
+        for vertical in [false, true] {
+            assert_eq!(key_direction("ArrowRight", vertical, false), Some(1.0));
+            assert_eq!(key_direction("ArrowUp", vertical, false), Some(1.0));
+            assert_eq!(key_direction("ArrowLeft", vertical, false), Some(-1.0));
+            assert_eq!(key_direction("ArrowDown", vertical, false), Some(-1.0));
+        }
+    }
+
+    #[test]
+    fn key_direction_flips_only_the_arrows_along_the_axis() {
+        // Horizontal: Left and Right swap, Up and Down do not.
+        assert_eq!(key_direction("ArrowRight", false, true), Some(-1.0));
+        assert_eq!(key_direction("ArrowLeft", false, true), Some(1.0));
+        assert_eq!(key_direction("ArrowUp", false, true), Some(1.0));
+        assert_eq!(key_direction("ArrowDown", false, true), Some(-1.0));
+        // Vertical: Up and Down swap, Left and Right do not.
+        assert_eq!(key_direction("ArrowDown", true, true), Some(1.0));
+        assert_eq!(key_direction("ArrowUp", true, true), Some(-1.0));
+        assert_eq!(key_direction("ArrowRight", true, true), Some(1.0));
+        assert_eq!(key_direction("ArrowLeft", true, true), Some(-1.0));
+    }
+
+    #[test]
+    fn key_direction_ignores_keys_about_the_value() {
+        for key in ["PageUp", "PageDown", "Home", "End", "Enter", "a", ""] {
+            assert_eq!(key_direction(key, false, false), None);
+            assert_eq!(key_direction(key, true, true), None);
+        }
+    }
+
+    #[test]
+    fn start_edge_is_measured_from_the_min_end() {
+        assert_eq!(start_edge(false, false), "left");
+        assert_eq!(start_edge(false, true), "right");
+        assert_eq!(start_edge(true, false), "bottom");
+        assert_eq!(start_edge(true, true), "top");
+    }
+
+    #[test]
+    fn range_style_follows_the_start_edge() {
+        assert_eq!(
+            range_style(10.0, 40.0, false, false),
+            "left: 10%; width: 40%;"
+        );
+        assert_eq!(
+            range_style(10.0, 40.0, false, true),
+            "right: 10%; width: 40%;"
+        );
+        assert_eq!(
+            range_style(10.0, 40.0, true, false),
+            "bottom: 10%; height: 40%;"
+        );
+        assert_eq!(
+            range_style(10.0, 40.0, true, true),
+            "top: 10%; height: 40%;"
+        );
+    }
+
+    #[test]
+    fn thumb_style_centres_on_the_value_from_the_start_edge() {
+        assert_eq!(
+            thumb_style(25.0, false, false),
+            "left: 25%; transform: translateX(-50%);"
+        );
+        assert_eq!(
+            thumb_style(25.0, false, true),
+            "right: 25%; transform: translateX(50%);"
+        );
+        assert_eq!(
+            thumb_style(25.0, true, false),
+            "bottom: 25%; transform: translateY(50%);"
+        );
+        assert_eq!(
+            thumb_style(25.0, true, true),
+            "top: 25%; transform: translateY(-50%);"
+        );
     }
 
     #[test]

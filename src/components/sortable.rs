@@ -48,6 +48,7 @@ impl AsClass for SortableItemVariant {
 pub fn Sortable(
     #[prop(optional, into)] class: Signal<String>,
     #[prop(default = Orientation::Vertical.into(), into)] orientation: Signal<Orientation>,
+    #[prop(optional, into)] grid: Signal<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] selected: Signal<HashSet<String>>,
     #[prop(optional, into)] label: Signal<String>,
@@ -60,6 +61,7 @@ pub fn Sortable(
     view! {
         <SortableRoot
             orientation=orientation
+            grid=grid
             disabled=disabled
             selected=selected
             label=label
@@ -69,7 +71,7 @@ pub fn Sortable(
             on_move=on_move
             class=move || {
                 cn!(
-                    "group/sortable flex gap-2 data-[orientation=horizontal]:flex-row data-[orientation=vertical]:flex-col",
+                    "group/sortable flex gap-2 data-[orientation=horizontal]:flex-row data-[orientation=vertical]:flex-col data-[layout=grid]:grid",
                     class.get(),
                 )
             }

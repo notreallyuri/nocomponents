@@ -67,7 +67,35 @@
 //! would do nothing. The scroll is clamped to the range the list had at the pick-up, since an item
 //! held past the end would otherwise grow the range it is scrolling into.
 //!
-//! One axis only: a list, vertical or horizontal, not a grid.
+//! A list scrolls along its axis; a grid, below, scrolls along both.
+//!
+//! # A grid
+//!
+//! `grid` lays the same list out in two dimensions: a CSS grid that wraps
+//! (`grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]`), where the items are cells and
+//! the order is their reading order. Nothing else about the contract changes — a move is still
+//! [`SortableMove`], `to` still counts the list without the block, and [`apply_move`] still applies
+//! it — because a grid is a list whose items happen to wrap.
+//!
+//! Each item's box is measured at the pick-up (`offsetLeft`, `offsetTop`, `offsetWidth`,
+//! `offsetHeight`, which a transform does not change), and the arithmetic is
+//! [`nocomponents_core::sortable::grid`], on those boxes rather than on a column count, so a grid
+//! that has one column in a narrow container and five in a wide one needs nothing told to it:
+//!
+//! - **Where a drop lands** is the cell the held item's middle is over, or, over a gap or past
+//!   the end, the nearest cell in the row it is level with ([`grid_drop_index`]).
+//! - **What slides** is every item between the old place and the new, each to the box of the slot
+//!   it will occupy, so an item crosses a row's end by travelling to the next row's start
+//!   ([`grid_preview_offsets`], and [`grid_collapsed_preview_offsets`] for a block).
+//! - **The keyboard** moves a picked-up item with Left and Right one step through the list, Up
+//!   and Down to the row above or below, to the cell nearest across ([`grid_neighbor`]), and Home
+//!   and End to the ends. Space, Enter, Escape and the live regions are as for a list.
+//! - **Scrolling** is on both axes: the nearest ancestor that scrolls vertically, and the nearest
+//!   that scrolls horizontally, are each scrolled when the held item nears their edge.
+//!
+//! Items that span several rows or columns are measured as they are, and belong to the row they
+//! start in; a list whose DOM order is not its reading order (`grid-auto-flow: dense`, `order`)
+//! will drop where the DOM says and not where the eye does.
 //!
 //! # A long list
 //!
@@ -77,7 +105,8 @@
 //!
 //! # Data attributes
 //!
-//! - root: `data-dragging` (while a move is in progress), `data-orientation`, `data-disabled`;
+//! - root: `data-dragging` (while a move is in progress), `data-orientation`, `data-layout`
+//!   (`"grid"` when `grid` is on, absent otherwise), `data-disabled`;
 //! - item: `data-dragging` (it is in the block being moved), `data-following` (it is the picked
 //!   item and a pointer holds it, so it must not ease), `data-placeholder` (a keyboard move of one
 //!   item: it is sitting where it would land), `data-anchor` (it is the one picked), `data-count`
@@ -101,6 +130,11 @@ use web_sys::{Element, HtmlElement, ScrollIntoViewOptions, ScrollLogicalPosition
 
 pub mod window;
 
+use nocomponents_core::sortable::grid::Rect;
+pub use nocomponents_core::sortable::grid::{
+    GridDirection, Rect as SortableRect, grid_collapsed_preview_offsets, grid_drop_index,
+    grid_neighbor, grid_preview_offsets, grid_rows, grid_slot_at,
+};
 pub use nocomponents_core::sortable::{
     ACTIVATION_DISTANCE, DEFAULT_INSTRUCTIONS, SortableEvent, SortableMove, SortableProgress,
     SortableStatus, apply_move, collapsed_drop_index, collapsed_preview_offsets,
@@ -129,23 +163,45 @@ pub struct SortableDrag {
     pub pointer: bool,
 }
 
-/// Where an item sat along the axis when the move began, in its own layout — which a transform
-/// does not change, so it can be compared against while everything is sliding.
+/// Where an item sat when the move began, in its own layout — which a transform does not change,
+/// so it can be compared against while everything is sliding.
 #[derive(Clone, PartialEq, Debug)]
 struct ItemBox {
     key: String,
-    start: f64,
-    size: f64,
+    rect: Rect,
 }
 
+impl ItemBox {
+    /// Where it starts and how long it is along one axis.
+    fn span(&self, vertical: bool) -> (f64, f64) {
+        if vertical {
+            (self.rect.y, self.rect.height)
+        } else {
+            (self.rect.x, self.rect.width)
+        }
+    }
+}
+
+fn rects_of(boxes: &[ItemBox]) -> Vec<Rect> {
+    boxes.iter().map(|item| item.rect).collect()
+}
+
+fn scroll_range(scroller: &Element, vertical: bool) -> f64 {
+    if vertical {
+        (scroller.scroll_height() - scroller.client_height()).max(0) as f64
+    } else {
+        (scroller.scroll_width() - scroller.client_width()).max(0) as f64
+    }
+}
 #[derive(Copy, Clone)]
 pub struct SortableContext {
     pub dragging: RwSignal<Option<SortableDrag>>,
     pub orientation: Signal<Orientation>,
+    pub grid: Signal<bool>,
     pub disabled: Signal<bool>,
     selected: Signal<HashSet<String>>,
     boxes: RwSignal<Vec<ItemBox>>,
-    preview: Memo<Vec<f64>>,
+    preview: Memo<Vec<(f64, f64)>>,
     /// How far the pointer has travelled since the press.
     base: RwSignal<(f64, f64)>,
     /// How far the list has scrolled out from under it since, from [`ScrollAnchor::shift`].
@@ -155,6 +211,9 @@ pub struct SortableContext {
     anchor: RwSignal<Option<ScrollAnchor>>,
     scroller: RwSignal<Option<Element>>,
     scroll_max: RwSignal<f64>,
+    /// A grid's horizontal scroller, which is not the same element as the vertical one.
+    scroller_x: RwSignal<Option<Element>>,
+    scroll_max_x: RwSignal<f64>,
     announcement: RwSignal<String>,
     /// The polite region: what the move in progress is, re-said as its destination changes.
     progress_text: RwSignal<String>,
@@ -174,6 +233,15 @@ pub fn use_sortable() -> SortableContext {
 impl SortableContext {
     fn vertical(&self) -> bool {
         self.orientation.get_untracked() == Orientation::Vertical
+    }
+
+    fn is_grid(&self) -> bool {
+        self.grid.get_untracked()
+    }
+
+    /// The axis a list runs along, which for a grid is the one its rows are stacked on.
+    fn main_axis_vertical(&self) -> bool {
+        self.is_grid() || self.vertical()
     }
 
     /// The id the instruction paragraph carries, for `aria-describedby`.
@@ -270,22 +338,22 @@ impl SortableContext {
         let Some(root) = self.root_ref.get_untracked() else {
             return false;
         };
-        let vertical = self.vertical();
+        let vertical = self.main_axis_vertical();
+        let grid = self.is_grid();
 
         let boxes: Vec<ItemBox> = self
             .elements()
             .into_iter()
             .filter_map(|element| {
                 let item = element.dyn_into::<HtmlElement>().ok()?;
-                let (start, size) = if vertical {
-                    (item.offset_top(), item.offset_height())
-                } else {
-                    (item.offset_left(), item.offset_width())
-                };
                 Some(ItemBox {
                     key: item.get_attribute(ITEM_ATTR)?,
-                    start: start as f64,
-                    size: size as f64,
+                    rect: Rect::new(
+                        item.offset_left() as f64,
+                        item.offset_top() as f64,
+                        item.offset_width() as f64,
+                        item.offset_height() as f64,
+                    ),
                 })
             })
             .collect();
@@ -315,13 +383,13 @@ impl SortableContext {
         };
 
         let scroller = scroll_parent(&root, vertical);
-        let scroll_max = scroller.as_ref().map_or(0.0, |scroller| {
-            if vertical {
-                (scroller.scroll_height() - scroller.client_height()).max(0) as f64
-            } else {
-                (scroller.scroll_width() - scroller.client_width()).max(0) as f64
-            }
-        });
+        let scroll_max = scroller
+            .as_ref()
+            .map_or(0.0, |scroller| scroll_range(scroller, vertical));
+        let scroller_x = grid.then(|| scroll_parent(&root, false)).flatten();
+        let scroll_max_x = scroller_x
+            .as_ref()
+            .map_or(0.0, |scroller| scroll_range(scroller, false));
 
         let total = boxes.len();
         let original = boxes.iter().position(|item| item.key == key).unwrap_or(0) + 1;
@@ -333,6 +401,8 @@ impl SortableContext {
             .set(pointer.then(|| ScrollAnchor::capture(root)));
         self.scroller.set(scroller);
         self.scroll_max.set(scroll_max);
+        self.scroller_x.set(scroller_x);
+        self.scroll_max_x.set(scroll_max_x);
         self.boxes.set(boxes);
         self.say_progress(&drag);
         self.dragging.set(Some(drag));
@@ -397,36 +467,53 @@ impl SortableContext {
             return;
         }
 
-        let vertical = self.vertical();
         let (base_x, base_y) = self.base.get_untracked();
         let (shift_x, shift_y) = self.shift.get_untracked();
-        let travelled = if vertical {
-            base_y + shift_y
-        } else {
-            base_x + shift_x
-        };
+        let (travelled_x, travelled_y) = (base_x + shift_x, base_y + shift_y);
 
-        let to = self.boxes.with_untracked(|boxes| {
-            let moved = moved_indices(boxes, &drag.keys);
-            let anchor = boxes.iter().position(|item| item.key == drag.anchor);
-            let held = anchor.map_or(0.0, |anchor| {
-                boxes[anchor].start + boxes[anchor].size / 2.0 + travelled
-            });
-            match anchor {
-                Some(anchor) if moved.len() > 1 => {
-                    let starts: Vec<f64> = boxes.iter().map(|item| item.start).collect();
-                    let sizes: Vec<f64> = boxes.iter().map(|item| item.size).collect();
-                    collapsed_drop_index(&starts, &sizes, &moved, anchor, held)
+        let to = if self.is_grid() {
+            self.boxes.with_untracked(|boxes| {
+                let moved = moved_indices(boxes, &drag.keys);
+                let held = boxes.iter().find(|item| item.key == drag.anchor).map_or(
+                    (0.0, 0.0),
+                    |anchor| {
+                        let (cx, cy) = anchor.rect.center();
+                        (cx + travelled_x, cy + travelled_y)
+                    },
+                );
+                grid_drop_index(&rects_of(boxes), &moved, held)
+            })
+        } else {
+            let vertical = self.vertical();
+            let travelled = if vertical { travelled_y } else { travelled_x };
+            self.boxes.with_untracked(|boxes| {
+                let moved = moved_indices(boxes, &drag.keys);
+                let anchor = boxes.iter().position(|item| item.key == drag.anchor);
+                let held = anchor.map_or(0.0, |anchor| {
+                    let (start, size) = boxes[anchor].span(vertical);
+                    start + size / 2.0 + travelled
+                });
+                match anchor {
+                    Some(anchor) if moved.len() > 1 => {
+                        let starts: Vec<f64> =
+                            boxes.iter().map(|item| item.span(vertical).0).collect();
+                        let sizes: Vec<f64> =
+                            boxes.iter().map(|item| item.span(vertical).1).collect();
+                        collapsed_drop_index(&starts, &sizes, &moved, anchor, held)
+                    }
+                    _ => {
+                        let centers: Vec<f64> = boxes
+                            .iter()
+                            .map(|item| {
+                                let (start, size) = item.span(vertical);
+                                start + size / 2.0
+                            })
+                            .collect();
+                        drop_index(&centers, &moved, held)
+                    }
                 }
-                _ => {
-                    let centers: Vec<f64> = boxes
-                        .iter()
-                        .map(|item| item.start + item.size / 2.0)
-                        .collect();
-                    drop_index(&centers, &moved, held)
-                }
-            }
-        });
+            })
+        };
 
         self.set_to(to);
     }
@@ -447,56 +534,20 @@ impl SortableContext {
     }
 
     fn autoscroll(&self) {
-        let vertical = self.vertical();
-        let (x, y) = self.pointer.get_untracked();
-        let position = if vertical { y } else { x };
-        let viewport = if vertical {
-            window().inner_height()
-        } else {
-            window().inner_width()
-        }
-        .ok()
-        .and_then(|size| size.as_f64())
-        .unwrap_or(0.0);
+        let pointer = self.pointer.get_untracked();
+        let scroller = self.scroller.get_untracked();
+        let max = self.scroll_max.get_untracked();
 
-        match self.scroller.get_untracked() {
-            Some(scroller) => {
-                let rect = scroller.get_bounding_client_rect();
-                let (start, end) = if vertical {
-                    (rect.top(), rect.bottom())
-                } else {
-                    (rect.left(), rect.right())
-                };
-                let step = edge_ramp(
-                    position,
-                    start.max(0.0),
-                    end.min(viewport),
-                    EDGE,
-                    EDGE_SPEED,
-                );
-                if step == 0.0 {
-                    return;
-                }
-                let max = self.scroll_max.get_untracked();
-                if vertical {
-                    let target = (scroller.scroll_top() as f64 + step).clamp(0.0, max);
-                    scroller.set_scroll_top(target.round() as i32);
-                } else {
-                    let target = (scroller.scroll_left() as f64 + step).clamp(0.0, max);
-                    scroller.set_scroll_left(target.round() as i32);
-                }
-            }
-            None => {
-                let step = edge_ramp(position, 0.0, viewport, EDGE, EDGE_SPEED);
-                if step == 0.0 {
-                    return;
-                }
-                if vertical {
-                    window().scroll_by_with_x_and_y(0.0, step);
-                } else {
-                    window().scroll_by_with_x_and_y(step, 0.0);
-                }
-            }
+        if self.is_grid() {
+            scroll_along(true, pointer, scroller, max);
+            scroll_along(
+                false,
+                pointer,
+                self.scroller_x.get_untracked(),
+                self.scroll_max_x.get_untracked(),
+            );
+        } else {
+            scroll_along(self.vertical(), pointer, scroller, max);
         }
     }
 
@@ -527,6 +578,7 @@ impl SortableContext {
         self.progress_text.set(String::new());
         self.anchor.set(None);
         self.scroller.set(None);
+        self.scroller_x.set(None);
         self.base.set((0.0, 0.0));
         self.shift.set((0.0, 0.0));
         self.aborter.set_value(None);
@@ -618,15 +670,34 @@ impl SortableContext {
 
         let total = self.boxes.with_untracked(|boxes| boxes.len());
         let last = total.saturating_sub(drag.keys.len());
-        let forward = if vertical { "ArrowDown" } else { "ArrowRight" };
-        let backward = if vertical { "ArrowUp" } else { "ArrowLeft" };
 
-        let target = match pressed.as_str() {
-            k if k == forward => Some((drag.to + 1).min(last)),
-            k if k == backward => Some(drag.to.saturating_sub(1)),
-            "Home" => Some(0),
-            "End" => Some(last),
-            _ => None,
+        let target = if self.is_grid() {
+            let direction = match pressed.as_str() {
+                "ArrowLeft" => Some(GridDirection::Left),
+                "ArrowRight" => Some(GridDirection::Right),
+                "ArrowUp" => Some(GridDirection::Up),
+                "ArrowDown" => Some(GridDirection::Down),
+                _ => None,
+            };
+            match (direction, pressed.as_str()) {
+                (Some(direction), _) => Some(self.boxes.with_untracked(|boxes| {
+                    let slots = rects_of(&boxes[..(last + 1).min(boxes.len())]);
+                    grid_neighbor(&slots, drag.to, direction).unwrap_or(drag.to)
+                })),
+                (None, "Home") => Some(0),
+                (None, "End") => Some(last),
+                _ => None,
+            }
+        } else {
+            let forward = if vertical { "ArrowDown" } else { "ArrowRight" };
+            let backward = if vertical { "ArrowUp" } else { "ArrowLeft" };
+            match pressed.as_str() {
+                k if k == forward => Some((drag.to + 1).min(last)),
+                k if k == backward => Some(drag.to.saturating_sub(1)),
+                "Home" => Some(0),
+                "End" => Some(last),
+                _ => None,
+            }
         };
 
         if let Some(to) = target {
@@ -682,7 +753,6 @@ impl SortableContext {
         let Some(index) = boxes.iter().position(|item| item.key == key) else {
             return String::new();
         };
-        let vertical = self.orientation.get() == Orientation::Vertical;
 
         if drag.pointer && drag.anchor == key {
             let (base_x, base_y) = self.base.get();
@@ -694,14 +764,61 @@ impl SortableContext {
             );
         }
 
-        let delta = self.preview.get().get(index).copied().unwrap_or(0.0);
-        if delta == 0.0 {
+        let (dx, dy) = self.preview.get().get(index).copied().unwrap_or((0.0, 0.0));
+        if dx == 0.0 && dy == 0.0 {
             return String::new();
         }
-        if vertical {
-            format!("transform: translate3d(0, {delta}px, 0);")
-        } else {
-            format!("transform: translate3d({delta}px, 0, 0);")
+        format!("transform: translate3d({dx}px, {dy}px, 0);")
+    }
+}
+
+fn scroll_along(vertical: bool, pointer: (f64, f64), scroller: Option<Element>, max: f64) {
+    let position = if vertical { pointer.1 } else { pointer.0 };
+    let viewport = if vertical {
+        window().inner_height()
+    } else {
+        window().inner_width()
+    }
+    .ok()
+    .and_then(|size| size.as_f64())
+    .unwrap_or(0.0);
+
+    match scroller {
+        Some(scroller) => {
+            let rect = scroller.get_bounding_client_rect();
+            let (start, end) = if vertical {
+                (rect.top(), rect.bottom())
+            } else {
+                (rect.left(), rect.right())
+            };
+            let step = edge_ramp(
+                position,
+                start.max(0.0),
+                end.min(viewport),
+                EDGE,
+                EDGE_SPEED,
+            );
+            if step == 0.0 {
+                return;
+            }
+            if vertical {
+                let target = (scroller.scroll_top() as f64 + step).clamp(0.0, max);
+                scroller.set_scroll_top(target.round() as i32);
+            } else {
+                let target = (scroller.scroll_left() as f64 + step).clamp(0.0, max);
+                scroller.set_scroll_left(target.round() as i32);
+            }
+        }
+        None => {
+            let step = edge_ramp(position, 0.0, viewport, EDGE, EDGE_SPEED);
+            if step == 0.0 {
+                return;
+            }
+            if vertical {
+                window().scroll_by_with_x_and_y(0.0, step);
+            } else {
+                window().scroll_by_with_x_and_y(step, 0.0);
+            }
         }
     }
 }
@@ -722,6 +839,11 @@ pub fn SortableRoot(
     /// Which way the list runs. Decides which arrow keys move an item and which axis scrolls.
     #[prop(default = Orientation::Vertical.into(), into)]
     orientation: Signal<Orientation>,
+    /// Lay the list out in two dimensions: the items are the cells of a CSS grid that may wrap,
+    /// and the order is their reading order. `orientation` is then not consulted; the arrow keys
+    /// all move, and both axes scroll. Writes `data-layout="grid"` on the root.
+    #[prop(optional, into)]
+    grid: Signal<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
     /// The keys that are selected. Picking up one of them takes all of them.
     #[prop(optional, into)]
@@ -752,23 +874,41 @@ pub fn SortableRoot(
         let Some(drag) = dragging.get() else {
             return Vec::new();
         };
+        let grid = grid.get();
+        let vertical = orientation.get() == Orientation::Vertical;
         boxes.with(|boxes| {
-            let starts: Vec<f64> = boxes.iter().map(|item| item.start).collect();
-            let sizes: Vec<f64> = boxes.iter().map(|item| item.size).collect();
             let moved = moved_indices(boxes, &drag.keys);
             let anchor = boxes.iter().position(|item| item.key == drag.anchor);
-            match anchor {
+
+            if grid {
+                let rects = rects_of(boxes);
+                return match anchor {
+                    Some(anchor) if moved.len() > 1 => {
+                        grid_collapsed_preview_offsets(&rects, &moved, anchor, drag.to)
+                    }
+                    _ => grid_preview_offsets(&rects, &moved, drag.to),
+                };
+            }
+
+            let starts: Vec<f64> = boxes.iter().map(|item| item.span(vertical).0).collect();
+            let sizes: Vec<f64> = boxes.iter().map(|item| item.span(vertical).1).collect();
+            let offsets = match anchor {
                 Some(anchor) if moved.len() > 1 => {
                     collapsed_preview_offsets(&starts, &sizes, &moved, anchor, drag.to)
                 }
                 _ => preview_offsets(&starts, &sizes, &moved, drag.to),
-            }
+            };
+            offsets
+                .into_iter()
+                .map(|delta| if vertical { (0.0, delta) } else { (delta, 0.0) })
+                .collect()
         })
     });
 
     let context = SortableContext {
         dragging,
         orientation,
+        grid,
         disabled,
         selected,
         boxes,
@@ -779,6 +919,8 @@ pub fn SortableRoot(
         anchor: RwSignal::new(None),
         scroller: RwSignal::new(None),
         scroll_max: RwSignal::new(0.0),
+        scroller_x: RwSignal::new(None),
+        scroll_max_x: RwSignal::new(0.0),
         announcement: RwSignal::new(String::new()),
         progress_text: RwSignal::new(String::new()),
         instructions_id: StoredValue::new(next_id("sortable-instructions")),
@@ -837,6 +979,7 @@ pub fn SortableRoot(
             aria-disabled=move || disabled.get().then_some("true")
             data-disabled=move || disabled.get().then_some("true")
             data-orientation=move || orientation.get().as_str()
+            data-layout=move || grid.get().then_some("grid")
             data-dragging=move || dragging.with(|drag| drag.is_some()).then_some("true")
             class=class
         >

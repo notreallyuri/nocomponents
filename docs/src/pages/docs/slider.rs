@@ -29,6 +29,23 @@ const VERTICAL: &str = r#"<Slider
     default_value=vec![70.0]
 />"#;
 
+const INVERTED: &str = r#"let page = RwSignal::new(vec![1.0]);
+
+view! {
+    // A scrubber with page 1 at the top.
+    <Slider
+        orientation=Orientation::Vertical
+        inverted=true
+        value=page
+        min=1.0
+        max=24.0
+    />
+    <span>{move || format!("Page {} of 24", page.get()[0])}</span>
+}
+
+// A right-to-left track: the value rises towards the left.
+<Slider inverted=true default_value=vec![30.0] />"#;
+
 const DISABLED: &str = r#"<Slider default_value=vec![30.0] disabled=true />"#;
 
 const API: &[ApiEntry] = &[
@@ -59,6 +76,12 @@ const API: &[ApiEntry] = &[
                 ty: "Orientation",
                 default: "Horizontal",
                 description: "One of: Horizontal, Vertical.",
+            },
+            Prop {
+                name: "inverted",
+                ty: "Signal<bool>",
+                default: "false",
+                description: "Runs the track from its other end: a vertical one from the top down, a horizontal one from the right. The pointer, the thumbs, the range and the arrow keys along the axis follow; the values announced to assistive technology do not change. Written as `data-inverted=\"true\"` on every part, for styling to target.",
             },
             Prop {
                 name: "disabled",
@@ -169,6 +192,7 @@ pub fn Page() -> impl IntoView {
     let volume = RwSignal::new(vec![60.0]);
     let price = RwSignal::new(vec![120.0, 380.0]);
     let rating = RwSignal::new(vec![3.5]);
+    let page = RwSignal::new(vec![1.0]);
 
     view! {
         <DocLayout title="Slider" description="A value chosen by dragging along a track.">
@@ -232,6 +256,28 @@ pub fn Page() -> impl IntoView {
                 >
                     <div class="flex h-48 items-center">
                         <Slider orientation=Orientation::Vertical default_value=vec![70.0] />
+                    </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Inverted"
+                    description="inverted starts the track at its other end: a vertical one at the top, so page 1 of a document sits above page 24, and a horizontal one at the right, for a right-to-left layout. The pointer, the thumb and the range follow, and so do the arrow keys along the axis — Down raises a vertical one, Left raises a horizontal one. Home, End, PageUp and PageDown still go by value."
+                    code=INVERTED
+                >
+                    <div class="flex w-full max-w-sm flex-col gap-6">
+                        <div class="flex h-48 items-center gap-4">
+                            <Slider
+                                orientation=Orientation::Vertical
+                                inverted=true
+                                value=page
+                                min=1.0
+                                max=24.0
+                            />
+                            <span class="text-sm text-muted-foreground">
+                                {move || format!("Page {} of 24", page.get()[0])}
+                            </span>
+                        </div>
+                        <Slider inverted=true default_value=vec![30.0] />
                     </div>
                 </DemoSection>
 

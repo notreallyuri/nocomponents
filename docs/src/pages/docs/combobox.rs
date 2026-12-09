@@ -82,6 +82,94 @@ const GROUPS: &str = r#"<ComboboxContent class="w-72">
     </CommandList>
 </ComboboxContent>"#;
 
+const MULTIPLE: &str = r#"{
+    let topics = RwSignal::new(vec!["Rust".to_string()]);
+
+    let chips = Callback::new(|values: Vec<String>| {
+        let extra = values.len().saturating_sub(2);
+        view! {
+            <span class="flex items-center gap-1">
+                {values
+                    .into_iter()
+                    .take(2)
+                    .map(|value| view! { <span class="rounded-sm bg-secondary px-1.5 py-0.5 text-xs">{value}</span> })
+                    .collect_view()}
+                {(extra > 0).then(|| view! { <span class="text-xs text-muted-foreground">{format!("+{extra}")}</span> })}
+            </span>
+        }
+        .into_any()
+    });
+
+    view! {
+        // `values` alone turns on multi-select, and the list stays open between choices.
+        <Combobox values=topics>
+            <ComboboxTrigger class="w-72">
+                <ComboboxValue placeholder="Pick topics…" summary=chips />
+            </ComboboxTrigger>
+            <ComboboxContent>
+                <CommandInput placeholder="Search topics…" />
+                <CommandList>
+                    <CommandEmpty>"No topic found."</CommandEmpty>
+                    <ComboboxItem value="Rust">"Rust"</ComboboxItem>
+                    <ComboboxItem value="WebAssembly">"WebAssembly"</ComboboxItem>
+                    <ComboboxItem value="Accessibility">"Accessibility"</ComboboxItem>
+                    <ComboboxItem value="Design systems">"Design systems"</ComboboxItem>
+                </CommandList>
+            </ComboboxContent>
+        </Combobox>
+    }
+}"#;
+
+const MARKER: &str = r#"{
+    let toppings = RwSignal::new(vec!["Cheese".to_string()]);
+    let all = Signal::derive(move || toppings.with(|t| t.len() == TOPPINGS.len()));
+    let some = Signal::derive(move || toppings.with(|t| !t.is_empty() && t.len() < TOPPINGS.len()));
+
+    let toggle_all = Callback::new(move |_: String| {
+        if all.get_untracked() {
+            toppings.set(Vec::new());
+        } else {
+            toppings.set(TOPPINGS.iter().map(|t| t.to_string()).collect());
+        }
+    });
+
+    let count = Callback::new(|values: Vec<String>| {
+        view! { {format!("{} toppings", values.len())} }.into_any()
+    });
+
+    view! {
+        <Combobox values=toppings>
+            <ComboboxTrigger class="w-56">
+                <ComboboxValue placeholder="Toppings…" summary=count />
+            </ComboboxTrigger>
+            <ComboboxContent>
+                <CommandInput placeholder="Search toppings…" />
+                <CommandList>
+                    // Given `selected`, the item writes nothing: what a click means is the caller's.
+                    <ComboboxItem value="All" selected=all indeterminate=some on_select=toggle_all>
+                        "Select all"
+                    </ComboboxItem>
+                    {TOPPINGS
+                        .iter()
+                        .map(|topping| {
+                            view! {
+                                <ComboboxItem
+                                    value=*topping
+                                    icon=ViewFn::from(|| view! { <span class="size-2 rounded-full bg-primary" /> })
+                                >
+                                    {*topping}
+                                </ComboboxItem>
+                            }
+                        })
+                        .collect_view()}
+                </CommandList>
+            </ComboboxContent>
+        </Combobox>
+    }
+}"#;
+
+const TOPPINGS: &[&str] = &["Cheese", "Mushroom", "Olives", "Basil"];
+
 const REGIONS: &[(&str, &str, &str)] = &[
     ("us-east-1", "US East (N. Virginia)", "virginia america"),
     ("us-west-2", "US West (Oregon)", "oregon america"),
@@ -156,6 +244,36 @@ const API: &[ApiEntry] = &[
                 description: "Called with the new value whenever the list opens or closes, including when the signal passed as `open` is written from outside.",
             },
             Prop {
+                name: "multiple",
+                ty: "bool",
+                default: "false",
+                description: "Several items can be chosen at once. Implied by `values`. The chosen values are then a list, not `value`, and `name` submits one hidden input per value.",
+            },
+            Prop {
+                name: "values",
+                ty: "Option<RwSignal<Vec<String>>>",
+                default: "None",
+                description: "The chosen values of a multi-select, in the order they were chosen, held by the caller. Passing one turns `multiple` on.",
+            },
+            Prop {
+                name: "default_values",
+                ty: "Vec<String>",
+                default: "[]",
+                description: "The values a multi-select starts with. Ignored when `values` is given.",
+            },
+            Prop {
+                name: "on_values_change",
+                ty: "Option<Callback<Vec<String>>>",
+                default: "None",
+                description: "Called with the new list whenever the chosen values change, including when the signal passed as `values` is written from outside.",
+            },
+            Prop {
+                name: "close_on_select",
+                ty: "MaybeProp<bool>",
+                default: "unset",
+                description: "Whether choosing an item closes the list, for every item that does not say. Unset, a single choice closes it and a multi-select keeps it open.",
+            },
+            Prop {
                 name: "children",
                 ty: "ChildrenFn",
                 default: "",
@@ -227,6 +345,12 @@ const API: &[ApiEntry] = &[
                 default: "\"\"",
                 description: "Merged over the label's classes.",
             },
+            Prop {
+                name: "summary",
+                ty: "Option<Callback<Vec<String>, AnyView>>",
+                default: "None",
+                description: "What the trigger shows once a multi-select has values: chips, a count, anything. Left out, the values are joined with commas. Ignored for a single choice.",
+            },
         ],
     },
     ApiEntry {
@@ -258,6 +382,12 @@ const API: &[ApiEntry] = &[
                 description: "Off when the list arrives already narrowed, as an async search does. Forwarded to the command root inside.",
             },
             Prop {
+                name: "auto_focus",
+                ty: "Signal<bool>",
+                default: "true",
+                description: "Whether the search box takes focus when the list opens. It keeps trying for a quarter of a second, checking that focus landed, and stops at once if focus is already inside the list or the list closes. Off for a list that must leave focus where it was.",
+            },
+            Prop {
                 name: "class",
                 ty: "Signal<String>",
                 default: "\"\"",
@@ -279,7 +409,7 @@ const API: &[ApiEntry] = &[
     },
     ApiEntry {
         name: "ComboboxItem",
-        description: "One option. A command item that writes the combobox's value and closes the list, and shows a check while it is the chosen one — `selected` and `close_on_select` hand both of those to the caller, which is what a multi-select needs.",
+        description: "One option. A command item that writes the combobox's value and closes the list, and shows a check while it is the chosen one. In a multi-select it toggles itself in the list and leaves the list open. `selected`, `indeterminate` and `close_on_select` hand each of those to the caller.",
         props: &[
             Prop {
                 name: "value",
@@ -324,10 +454,16 @@ const API: &[ApiEntry] = &[
                 description: "What makes this item look chosen, when the combobox's own value is not the answer — a multi-select keeps a list of its own and ticks several at once. Given, the item stops writing `value` and `display_value`: choosing it runs `on_select` and nothing else.",
             },
             Prop {
-                name: "close_on_select",
+                name: "indeterminate",
                 ty: "Signal<bool>",
-                default: "true",
-                description: "Whether choosing an item closes the layer. False for a list several things are picked from, where closing after the first is the bug.",
+                default: "false",
+                description: "Shows \"some, not all\" over `selected`: `data-state=\"indeterminate\"` on the indicator and the `indeterminate_icon` in place of the check. Pair it with `selected`, so the caller decides what a click does.",
+            },
+            Prop {
+                name: "close_on_select",
+                ty: "MaybeProp<bool>",
+                default: "unset",
+                description: "Whether choosing this item closes the layer, over what the root says. Unset, it follows the root.",
             },
             Prop {
                 name: "class",
@@ -347,6 +483,12 @@ const API: &[ApiEntry] = &[
                 default: "Check",
                 description: "The glyph, in place of the check mark on the chosen item. Any view — an `Icon`, an SVG of your own; see Icons.",
             },
+            Prop {
+                name: "indeterminate_icon",
+                ty: "Option<ViewFn>",
+                default: "Minus",
+                description: "The glyph, in place of the dash on an `indeterminate` item.",
+            },
         ],
     },
 ];
@@ -359,6 +501,45 @@ pub fn Page() -> impl IntoView {
     let region_label = RwSignal::new(Some("US West (Oregon)".to_string()));
 
     let status = RwSignal::new(None::<String>);
+
+    let topics = RwSignal::new(vec!["Rust".to_string()]);
+    let chips = Callback::new(|values: Vec<String>| {
+        let extra = values.len().saturating_sub(2);
+        view! {
+            <span class="flex items-center gap-1">
+                {values
+                    .into_iter()
+                    .take(2)
+                    .map(|value| {
+                        view! {
+                            <span class="rounded-sm bg-secondary px-1.5 py-0.5 text-xs">{value}</span>
+                        }
+                    })
+                    .collect_view()}
+                {(extra > 0)
+                    .then(|| {
+                        view! {
+                            <span class="text-xs text-muted-foreground">{format!("+{extra}")}</span>
+                        }
+                    })}
+            </span>
+        }
+        .into_any()
+    });
+
+    let toppings = RwSignal::new(vec!["Cheese".to_string()]);
+    let all = Signal::derive(move || toppings.with(|t| t.len() == TOPPINGS.len()));
+    let some = Signal::derive(move || toppings.with(|t| !t.is_empty() && t.len() < TOPPINGS.len()));
+    let toggle_all = Callback::new(move |_: String| {
+        if all.get_untracked() {
+            toppings.set(Vec::new());
+        } else {
+            toppings.set(TOPPINGS.iter().map(|t| t.to_string()).collect());
+        }
+    });
+    let count = Callback::new(|values: Vec<String>| {
+        view! { {format!("{} toppings", values.len())} }.into_any()
+    });
 
     view! {
         <DocLayout
@@ -492,6 +673,75 @@ pub fn Page() -> impl IntoView {
                         >
                             "Reset"
                         </Button>
+                    </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Multiple"
+                    description="Pass `values` (or `multiple`) and the root keeps a list instead of one value: an item toggles itself in and out, the list stays open between choices, the listbox is `aria-multiselectable`, and `name` submits one hidden input per value. The trigger joins the values by default; `summary` on `ComboboxValue` takes over, here with chips."
+                    code=MULTIPLE
+                >
+                    <div class="flex flex-wrap items-center gap-3">
+                        <Combobox values=topics>
+                            <ComboboxTrigger class="w-72">
+                                <ComboboxValue placeholder="Pick topics…" summary=chips />
+                            </ComboboxTrigger>
+                            <ComboboxContent>
+                                <CommandInput placeholder="Search topics…" />
+                                <CommandList>
+                                    <CommandEmpty>"No topic found."</CommandEmpty>
+                                    <ComboboxItem value="Rust">"Rust"</ComboboxItem>
+                                    <ComboboxItem value="WebAssembly">"WebAssembly"</ComboboxItem>
+                                    <ComboboxItem value="Accessibility">"Accessibility"</ComboboxItem>
+                                    <ComboboxItem value="Design systems">"Design systems"</ComboboxItem>
+                                </CommandList>
+                            </ComboboxContent>
+                        </Combobox>
+                        <span class="font-mono text-sm text-muted-foreground" data-slot="multiple-values">
+                            {move || topics.get().join(", ")}
+                        </span>
+                    </div>
+                </DemoSection>
+
+                <DemoSection
+                    title="Custom marker"
+                    description="The mark on a chosen item is a slot: `icon` replaces the check, and `indeterminate` shows the third state — `data-state` on the indicator reads `checked`, `unchecked` or `indeterminate`. Give an item `selected` and it writes nothing, so a \"Select all\" row can decide for itself what a click does while the others keep toggling."
+                    code=MARKER
+                >
+                    <div class="flex flex-wrap items-center gap-3">
+                        <Combobox values=toppings>
+                            <ComboboxTrigger class="w-56">
+                                <ComboboxValue placeholder="Toppings…" summary=count />
+                            </ComboboxTrigger>
+                            <ComboboxContent>
+                                <CommandInput placeholder="Search toppings…" />
+                                <CommandList>
+                                    <ComboboxItem
+                                        value="All"
+                                        selected=all
+                                        indeterminate=some
+                                        on_select=toggle_all
+                                    >
+                                        "Select all"
+                                    </ComboboxItem>
+                                    {TOPPINGS
+                                        .iter()
+                                        .map(|topping| {
+                                            view! {
+                                                <ComboboxItem
+                                                    value=*topping
+                                                    icon=ViewFn::from(|| {
+                                                        view! { <span class="size-2 rounded-full bg-primary" /> }
+                                                    })
+                                                >
+                                                    {*topping}
+                                                </ComboboxItem>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </CommandList>
+                            </ComboboxContent>
+                        </Combobox>
                     </div>
                 </DemoSection>
 

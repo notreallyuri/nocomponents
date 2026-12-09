@@ -10,12 +10,15 @@ use crate::{
 use leptos::prelude::*;
 
 #[allow(unused_imports)]
+pub use crate::primitives::carousel::CarouselStepSize;
+#[allow(unused_imports)]
 pub use crate::utils::types::Orientation;
 
 #[component]
 pub fn Carousel(
     #[prop(into, default = Orientation::Horizontal.into())] orientation: Signal<Orientation>,
     #[prop(optional, into)] wrap: Signal<bool>,
+    #[prop(optional, into)] step: Signal<CarouselStepSize>,
     #[prop(optional, into)] index: RwSignal<usize>,
     #[prop(optional, into)] label: Signal<String>,
     #[prop(optional, into)] class: Signal<String>,
@@ -25,9 +28,10 @@ pub fn Carousel(
         <CarouselRoot
             orientation=orientation
             wrap=wrap
+            step=step
             index=index
             label=label
-            class=move || cn!("relative", class.get())
+            class=move || cn!("group/carousel relative", class.get())
         >
             {children()}
         </CarouselRoot>

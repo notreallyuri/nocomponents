@@ -1,6 +1,6 @@
 [package]
 name = "nocomponents-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Renderer-agnostic math, data structures and state machines for nocomponents"
 repository = "https://github.com/notreallyuri/nocomponents"

@@ -9,6 +9,64 @@ touched; `cargo nocli components status` and a diff are how you deal with those.
 installed before the lock existed reads `not in lock`: the tool cannot tell whether it was edited,
 so diff it too and `components add <name> --force` to record it.
 
+## 0.6.10
+
+Component improvements asked for by downstream apps: a 2D grid layout for `Sortable`, an `inverted`
+`Slider`, more reliable focus and a multi-select mode for `Combobox`, and page stepping plus
+scroll-edge state for `Carousel`. Everything is additive. `nocomponents-core` is `0.1.1`, with the
+new grid and slider helpers; `cargo-nocli` is unchanged. Bump the dependency **and** run
+`cargo nocli components update --apply` to pick up the styled updates (`sortable`, `slider`,
+`combobox`, `carousel`). `combobox` now also uses the `minus` icon.
+
+### Added
+
+- **`Sortable` `grid`:** `grid: Signal<bool>` on `SortableRoot` / `Sortable` reorders a wrapping
+  CSS grid (`grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]`, …). Items are measured as 2D rects,
+  the drop lands in the cell under the held item (or the nearest one in that row), displaced cells
+  slide by `(dx, dy)` across row wraps, ArrowUp/ArrowDown move to the nearest cell in the row
+  above/below, and auto-scroll runs on both axes. The root writes `data-layout="grid"`, and
+  `SortableContext` gains `grid`. Handles, block moves, announcements and focus restoration work as
+  in 1D.
+- **`nocomponents_core::sortable::grid`:** `Rect`, `GridDirection`, `grid_rows`, `grid_slot_at`,
+  `grid_drop_index`, `grid_preview_offsets`, `grid_collapsed_preview_offsets` and `grid_neighbor`,
+  re-exported from `primitives::sortable` (`Rect` as `SortableRect`).
+- **`Slider` `inverted`:** `inverted: Signal<bool>` runs a vertical track top to bottom and a
+  horizontal one right to left — the pointer, the range, the thumbs and the arrow keys along the
+  axis all follow, while the `aria-value*` attributes stay the values. Every part writes
+  `data-inverted="true"`. Pure helpers in `nocomponents_core::slider`: `pointer_fraction`,
+  `key_direction`, `start_edge`, `range_style`, `thumb_style`.
+- **`Combobox` multi-select:** `multiple`, `values`, `default_values`, `on_values_change` and a
+  root-level `close_on_select` on `ComboboxRoot` / `Combobox` (a multi-select stays open; an item's
+  own `close_on_select` still wins). The listbox gets `aria-multiselectable`, and `name` submits one
+  hidden input per value. Items take `indeterminate`, and a new `ComboboxItemIndicatorRoot` writes
+  `data-state` = `checked` / `unchecked` / `indeterminate`; the styled `ComboboxItem` gains
+  `indeterminate_icon`, and `ComboboxValue` a `summary` render for chips or a count. New exports:
+  `ComboboxSelection` / `use_combobox_selection`, `ComboboxItemState`, `ComboboxItemContext` /
+  `use_combobox_item`.
+- **`Combobox` `auto_focus`** on `ComboboxContentRoot` / `ComboboxContent` (default `true`).
+- **`Carousel` `step`:** `step: Signal<CarouselStepSize>` — `Item` (default, as before), `Page`
+  (brings the first slide not fully visible to the start, so a dense card strip advances a whole
+  page) or `Fraction(f)` of the viewport, snapped to a slide start and clamped at both ends. The
+  buttons and arrow keys follow it.
+- **`Carousel` scroll edges:** `CarouselContext` gains `at_start`, `at_end` and `overflowing`
+  (1px tolerance, updated on scroll and resize), written as `data-at-start`, `data-at-end` and
+  `data-overflowing` on the root and the content. The styled `Carousel` carries `group/carousel`,
+  so edge fades and hover-only arrows are plain CSS.
+
+### Fixed
+
+- The combobox search box now reliably takes focus on open: the content retries on animation frames
+  (up to ~250ms) until `document.activeElement` is the input, instead of a single attempt that lost
+  the race with placement and the shell's visibility change on WebKitGTK. Callers can drop their
+  `request_animation_frame` retry loops.
+- Pressing a combobox item no longer moves focus out of the search box.
+
+### Changed
+
+- `ComboboxItemRoot` / `ComboboxItem` `close_on_select` is now `MaybeProp<bool>` (unset defers to
+  the root); passing a `bool` or a signal still compiles.
+- Sortable's inline preview transform is written as `translate3d(<dx>px, <dy>px, 0)` on both axes.
+
 ## 0.6.9
 
 Fixes `SelectContent` height capping on tall viewports, clears Clippy 1.100 lints, and brings

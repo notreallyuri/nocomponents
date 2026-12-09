@@ -158,6 +158,7 @@ export default async (t) => {
 
   await domBlock(t);
   await sideways(t);
+  await gridDemo(t);
 
   await windowed(t);
   await windowedBlock(t);
@@ -303,6 +304,121 @@ const sideways = async (t) => {
   t.expect('sideways: the rest keep their order', after.filter((l) => !picked.includes(l)).join(','), all.filter((l) => !picked.includes(l)).join(','));
   t.ok('sideways: it moved', after.join(',') !== all.join(','));
   t.expect('sideways: nothing is left hidden or sliding', (await t.ev(probe(sec, 'x'))).loose, 0);
+};
+
+const gridDemo = async (t) => {
+  const sec = section(/^Grid/);
+  const root = `${sec}.querySelector('[data-slot=sortable]')`;
+  const its = `[...${sec}.querySelectorAll('[data-slot=sortable-item]')]`;
+  const order = `${its}.map((e) => e.dataset.sortableLabel).join(',')`;
+  const grip = (label) => `${its}.find((e) => e.dataset.sortableLabel === ${JSON.stringify(label)}).querySelector('[data-slot=sortable-handle]')`;
+  const tick = (label) => `${its}.find((e) => e.dataset.sortableLabel === ${JSON.stringify(label)}).querySelector('[role=checkbox]')`;
+  const names = (await t.ev(order)).split(',');
+  const total = names.length;
+  const said = () => t.ev(`${liveIn(sec)}.textContent`);
+  const idle = () => t.attr(root, 'data-dragging');
+  const loose = () => t.ev(`${its}.filter((e) => e.style.transform || e.style.visibility).length`);
+
+  await t.ev(`${root}.scrollIntoView({ block: 'center' })`);
+  t.expect('the root says it is a grid', await t.attr(root, 'data-layout'), 'grid');
+  t.expect('and is one', await t.ev(`getComputedStyle(${root}).display`), 'grid');
+  t.expect('the other lists say nothing of the kind', await t.attr(`${section(/^Default/)}.querySelector('[data-slot=sortable]')`, 'data-layout'), null);
+
+  const cols = await t.ev(`(() => { const [first, ...rest] = ${its}; const top = first.offsetTop; return 1 + rest.findIndex((e) => e.offsetTop !== top); })()`);
+  t.ok(`the grid wraps (${cols} columns of ${total})`, cols > 1 && cols < total);
+
+  await t.focus(grip(names[0]));
+  await t.key(' ');
+  t.ok('pick-up is announced', new RegExp(`Picked up ${names[0]}, position 1 of ${total}`).test(await said()));
+  await t.key('ArrowRight');
+  t.ok('Right is one step', new RegExp(`${names[0]} moved to position 2 of ${total}`).test(await said()));
+  await t.key('ArrowDown');
+  t.ok('Down is a row', new RegExp(`${names[0]} moved to position ${2 + cols} of ${total}`).test(await said()));
+  await t.key('ArrowLeft');
+  await t.key('ArrowUp');
+  t.ok('Left and Up come back', new RegExp(`${names[0]} moved to position 1 of ${total}`).test(await said()));
+  await t.key('ArrowUp');
+  t.ok('Up in the top row goes nowhere', new RegExp(`${names[0]} moved to position 1 of ${total}`).test(await said()));
+  await t.key('End');
+  t.ok('End is the last place', new RegExp(`moved to position ${total} of ${total}`).test(await said()));
+  await t.key('ArrowDown');
+  t.ok('Down in the last row goes nowhere', new RegExp(`moved to position ${total} of ${total}`).test(await said()));
+  await t.key('Home');
+  await t.key('ArrowDown');
+  await t.key('ArrowDown');
+  t.ok('the others are sliding', (await t.ev(`${its}.filter((e) => e.style.transform).length`)) >= cols);
+  t.ok('some cross a row (move in both axes)', (await t.ev(`${its}.some((e) => /translate3d\\((?!0px)[^,]+, (?!0px)/.test(e.style.transform))`)) === true);
+  await t.key('Escape');
+  t.expect('Escape restores the order', await t.ev(order), names.join(','));
+  t.expect('and ends the move', await idle(), null);
+  t.expect('and leaves nothing sliding', await loose(), 0);
+
+  await t.focus(grip(names[0]));
+  await t.key(' ');
+  await t.key('ArrowDown');
+  await t.key('ArrowRight');
+  await t.key(' ');
+  const expected = [...names];
+  expected.splice(0, 1);
+  expected.splice(cols + 1, 0, names[0]);
+  await t.settle('the keyboard drops it a row and a step on', order, expected.join(','));
+  await t.settle('focus stays on the moved item', `document.activeElement === ${grip(names[0])}`, true);
+
+  const wrapped = (await t.ev(order)).split(',');
+  await t.focus(grip(wrapped[cols - 1]));
+  await t.key(' ');
+  await t.key('ArrowRight');
+  t.ok('Right at the end of a row wraps into the next', new RegExp(`moved to position ${cols + 1} of ${total}`).test(await said()));
+  await t.key('Escape');
+
+  const before = (await t.ev(order)).split(',');
+  const between = (from, to) => t.ev(`(() => {
+    const a = ${from}.getBoundingClientRect();
+    const b = ${to}.getBoundingClientRect();
+    return [b.x + b.width / 2 - (a.x + a.width / 2), b.y + b.height / 2 - (a.y + a.height / 2)];
+  })()`);
+  await t.center(`${its}[0]`);
+  const [dx, dy] = await between(grip(before[0]), `${its}[${cols + 1}]`);
+  await drag(t, grip(before[0]), dx, dy, {
+    hold: 200,
+    mid: async () => {
+      t.expect('the root says a pointer move is under way', await idle(), 'true');
+      t.expect('the held item is marked', await t.attr(`${its}[0]`, 'data-following'), 'true');
+      t.ok('the items it passes slide', (await t.ev(`${its}.filter((e) => e.style.transform).length`)) >= cols + 1);
+    },
+  });
+  const dropped = (await t.ev(order)).split(',');
+  t.expect('a pointer drop lands in the cell under it', dropped.indexOf(before[0]), cols + 1);
+  t.expect('the rest keep their order', dropped.filter((l) => l !== before[0]).join(','), before.slice(1).join(','));
+  t.expect('nothing is left sliding', await loose(), 0);
+
+  const [hx, hy] = await t.center(grip(dropped[3]));
+  await t.clickAt(hx, hy);
+  t.expect('a click on a handle moves nothing', await t.ev(order), dropped.join(','));
+
+  const last = dropped[total - 1];
+  await t.center(grip(last));
+  const [ex, ey] = await between(grip(last), `${its}[0]`);
+  await drag(t, grip(last), ex, ey);
+  t.expect('dragging the last item over the first puts it first', (await t.ev(order)).split(',')[0], last);
+
+  const now = (await t.ev(order)).split(',');
+  const picked = [now[1], now[5]];
+  for (const l of picked) await t.click(tick(l), 40);
+  await t.center(grip(picked[1]));
+  const [bx, by] = await between(grip(picked[1]), `${its}[${cols + 2}]`);
+  await drag(t, grip(picked[1]), bx, by, {
+    hold: 300,
+    mid: async () => {
+      t.expect('the held item counts the block', await t.ev(`${its}.find((e) => e.dataset.anchor).dataset.count`), '2');
+      t.expect('the other is folded into it', await t.ev(`${its}.filter((e) => e.dataset.hidden).map((e) => e.dataset.sortableLabel).join(',')`), picked[0]);
+    },
+  });
+  const after = (await t.ev(order)).split(',');
+  const start = after.indexOf(picked[0]);
+  t.expect('the selection lands as one block, in order', after.slice(start, start + 2).join(','), picked.join(','));
+  t.expect('the rest keep their order', after.filter((l) => !picked.includes(l)).join(','), now.filter((l) => !picked.includes(l)).join(','));
+  t.expect('nothing is left hidden or sliding', await loose(), 0);
 };
 
 const SHIFT = 8;
