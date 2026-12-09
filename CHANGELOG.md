@@ -9,6 +9,25 @@ touched; `cargo nocli components status` and a diff are how you deal with those.
 installed before the lock existed reads `not in lock`: the tool cannot tell whether it was edited,
 so diff it too and `components add <name> --force` to record it.
 
+## 0.6.11
+
+Two fixes found by the first SSR/hydration consumer. `nocomponents-core` and `cargo-nocli` are
+unchanged. Bump the dependency **and** run `cargo nocli components update --apply` to pick up the
+styled `native_select`.
+
+### Fixed
+
+- **`TextareaRoot` `auto_resize` panicked on unmount.** The resize ran on a 10 ms timer and read
+  the node ref after its owner could already be disposed — a textarea inside a `<Show>` that flips
+  during hydration took the whole page down. The timer is now cleared on cleanup and the ref read
+  with `try_get_untracked`. The same disposed read is guarded in the deferred callbacks of
+  `popover`, `combobox`, `dropdown_menu`, `sheet_drag`, `sortable` (and its window) and the form
+  reset handler behind `Textarea`, `Input` and `NativeSelect`.
+- **`NativeSelectOptionRoot value=""` dropped the attribute**, so the browser reported the option's
+  text instead of the empty string. `value` is now `MaybeProp<String>` on the primitive and on the
+  styled `NativeSelectOption`: unset still falls back to the text, `""` renders `value=""`. Call
+  sites need no change.
+
 ## 0.6.10
 
 Component improvements asked for by downstream apps: a 2D grid layout for `Sortable`, an `inverted`

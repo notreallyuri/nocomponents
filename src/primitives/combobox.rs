@@ -107,13 +107,14 @@ pub fn use_combobox_item() -> ComboboxItemContext {
 /// up on every attempt, so one that mounts after the content is found as well.
 fn settle_focus(ctx: ComboboxContext, frame: u32) {
     request_animation_frame(move || {
-        if !ctx.is_open.get_untracked() {
+        if ctx.is_open.try_get_untracked() != Some(true) {
             return;
         }
 
         let landed = ctx
             .content_ref
-            .get_untracked()
+            .try_get_untracked()
+            .flatten()
             .and_then(|content| {
                 let active = document().active_element();
                 if content.contains(active.as_deref()) {

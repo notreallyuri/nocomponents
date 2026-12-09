@@ -352,3 +352,33 @@ fn owners_with_local_browser_handles_drop_safely_on_another_thread() {
         .join()
         .expect("cross-thread owner drop panicked");
 }
+
+#[test]
+fn native_select_option_renders_an_explicit_empty_value() {
+    use nocomponents::primitives::native_select::{NativeSelectOptionRoot, NativeSelectRoot};
+
+    let (html, _owner) = ssr_render(|| {
+        view! {
+            <NativeSelectRoot>
+                <NativeSelectOptionRoot value="">"Server default"</NativeSelectOptionRoot>
+                <NativeSelectOptionRoot value="qwen3:8b">"qwen3:8b"</NativeSelectOptionRoot>
+                <NativeSelectOptionRoot>"Text only"</NativeSelectOptionRoot>
+            </NativeSelectRoot>
+            <NativeSelect>
+                <NativeSelectOption value="">"Styled default"</NativeSelectOption>
+                <NativeSelectOption>"Styled text only"</NativeSelectOption>
+            </NativeSelect>
+        }
+    });
+
+    let option = |text: &str| {
+        let end = html.find(text).expect("option rendered");
+        let start = html[..end].rfind("<option").expect("an <option> before it");
+        html[start..end].to_string()
+    };
+    assert!(option("Server default").contains("value=\"\""), "{html}");
+    assert!(option(">qwen3:8b").contains("value=\"qwen3:8b\""), "{html}");
+    assert!(!option("Text only").contains("value="), "{html}");
+    assert!(option("Styled default").contains("value=\"\""), "{html}");
+    assert!(!option("Styled text only").contains("value="), "{html}");
+}

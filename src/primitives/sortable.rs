@@ -264,7 +264,7 @@ impl SortableContext {
     }
 
     fn elements(&self) -> Vec<Element> {
-        let Some(root) = self.root_ref.get_untracked() else {
+        let Some(root) = self.root_ref.try_get_untracked().flatten() else {
             return Vec::new();
         };
         let Ok(nodes) = root.query_selector_all(&format!("[{ITEM_ATTR}]")) else {

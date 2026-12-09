@@ -70,7 +70,7 @@ pub fn NativeSelect(
 #[component]
 pub fn NativeSelectOption(
     #[prop(optional, into)] class: Signal<String>,
-    #[prop(optional, into)] value: Signal<String>,
+    #[prop(optional, into)] value: MaybeProp<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     children: Children,
 ) -> impl IntoView {

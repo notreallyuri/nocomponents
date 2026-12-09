@@ -126,7 +126,7 @@ pub fn use_sheet_grab(
             Settle::Dismiss => {
                 close.run(());
                 request_animation_frame(move || {
-                    if open.get_untracked() {
+                    if open.try_get_untracked() == Some(true) {
                         offset.set(0.0);
                     }
                 });

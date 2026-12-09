@@ -308,7 +308,8 @@ impl SortableWindowContext {
 
     fn element(&self) -> Option<HtmlElement> {
         self.scroller
-            .get_untracked()
+            .try_get_untracked()
+            .flatten()
             .map(|element| element.unchecked_into::<HtmlElement>())
     }
 

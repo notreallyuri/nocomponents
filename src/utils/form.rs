@@ -129,14 +129,19 @@ pub fn on_native_reset(
     default_value: Signal<String>,
     value: Signal<String>,
 ) {
+    // The handler runs a tick after the `reset` event, by which time the control may be gone.
     on_form_reset_in(node, form, move || {
-        let default = Some(default_value.get_untracked())
+        let Some(default) = default_value
+            .try_get_untracked()
             .filter(|default| !default.is_empty())
-            .unwrap_or_else(|| value.get_untracked());
+            .or_else(|| value.try_get_untracked())
+        else {
+            return;
+        };
         if let Some(model) = model {
             model.set(default.clone());
         }
-        if let Some(node) = node.get_untracked() {
+        if let Some(node) = node.try_get_untracked().flatten() {
             let _ = js_sys::Reflect::set(&node, &"value".into(), &default.into());
         }
     });

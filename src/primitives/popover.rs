@@ -174,7 +174,7 @@ pub fn PopoverContentRoot(
 
         if shown && was_shown != Some(true) && auto_focus.get_untracked() {
             request_animation_frame(move || {
-                if ctx.is_open.get_untracked() {
+                if ctx.is_open.try_get_untracked() == Some(true) {
                     focus_into(panel_ref, initial_focus);
                 }
             });

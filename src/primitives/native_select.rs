@@ -90,17 +90,18 @@ pub fn NativeSelectRoot(
 #[component]
 pub fn NativeSelectOptionRoot(
     #[prop(optional, into)] class: Signal<String>,
-    /// What the option submits and what `model` holds while it is chosen. Empty falls back to the
-    /// option's text, as a bare `<option>` does.
+    /// What the option submits and what `model` holds while it is chosen. Left unset, the option
+    /// falls back to its text, as a bare `<option>` does; set to `""` it renders `value=""` and
+    /// reports the empty string, which is what a "none" or "default" choice wants.
     #[prop(optional, into)]
-    value: Signal<String>,
+    value: MaybeProp<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     children: Children,
 ) -> impl IntoView {
     view! {
         <option
             data-slot="native-select-option"
-            value=move || non_empty(value)
+            value=move || value.get()
             disabled=move || disabled.get()
             class=class
         >

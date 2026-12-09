@@ -64,7 +64,7 @@ pub fn TextareaRoot(
 
     let resize = move || {
         if auto_resize
-            && let Some(node) = node_ref.get()
+            && let Some(node) = node_ref.try_get_untracked().flatten()
             && let Ok(el) = node.dyn_into::<HtmlElement>()
         {
             let border_offset = el.offset_height() - el.client_height();
@@ -86,7 +86,14 @@ pub fn TextareaRoot(
                 value.track();
             }
 
-            set_timeout(resize, std::time::Duration::from_millis(10));
+            // Cancelled when the effect reruns or the textarea unmounts, so a measurement never
+            // lands on a node whose owner is gone — a `<Show>` that flips during hydration
+            // disposes it inside those 10 ms.
+            if let Ok(handle) =
+                set_timeout_with_handle(resize, std::time::Duration::from_millis(10))
+            {
+                on_cleanup(move || handle.clear());
+            }
         }
     });
 

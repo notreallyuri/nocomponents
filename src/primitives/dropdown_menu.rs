@@ -158,7 +158,7 @@ pub(crate) fn focus_menu_off_item(menu_ref: AnyNodeRef) {
 
 /// Focuses the first item of a menu surface, used when stepping into a submenu.
 fn focus_first_item(content_ref: AnyNodeRef) {
-    if let Some(content) = content_ref.get_untracked()
+    if let Some(content) = content_ref.try_get_untracked().flatten()
         && let Ok(Some(first)) = content.query_selector("[data-roving-item]:not([data-disabled])")
         && let Ok(first) = first.dyn_into::<HtmlElement>()
     {
@@ -821,7 +821,7 @@ pub fn DropdownMenuSubTriggerRoot(
                 hover.0.set(false);
                 set_timeout(
                     move || {
-                        if !hover.0.get() {
+                        if hover.0.try_get_untracked() == Some(false) {
                             ctx.close();
                         }
                     },
@@ -931,7 +931,7 @@ pub fn DropdownMenuSubContentRoot(
                 hover.0.set(false);
                 set_timeout(
                     move || {
-                        if !hover.0.get() {
+                        if hover.0.try_get_untracked() == Some(false) {
                             ctx.close();
                         }
                     },
